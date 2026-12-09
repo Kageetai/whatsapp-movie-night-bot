@@ -10,6 +10,7 @@ test('initBot fetches the current protocol with a timeout and skips history sync
   let socketOptions;
 
   const fakeSocket = {
+    ws: { on() {} },
     ev: {
       on() {},
     },

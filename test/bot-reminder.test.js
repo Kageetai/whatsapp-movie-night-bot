@@ -8,6 +8,7 @@ function loadBotWithFakeBaileys(t) {
   const sentMessages = [];
 
   const fakeSocket = {
+    ws: { on() {} },
     ev: {
       on(eventName, handler) {
         eventHandlers.set(eventName, handler);
@@ -68,7 +69,7 @@ test('sends the suggestion reminder to the configured group', async (t) => {
     port: 3000,
   });
 
-  await eventHandlers.get('connection.update')({ connection: 'open' });
+  await eventHandlers.get('connection.update')({ connection: 'open', receivedPendingNotifications: true });
   await bot.sendSuggestionReminder?.();
 
   assert.equal(sentMessages.length, 1);
@@ -95,7 +96,7 @@ test('checks for a missed reminder when WhatsApp connects', async (t) => {
   );
 
   const handleConnectionUpdate = eventHandlers.get('connection.update');
-  await handleConnectionUpdate?.({ connection: 'open' });
+  await handleConnectionUpdate?.({ connection: 'open', receivedPendingNotifications: true });
 
   assert.equal(reminderChecks, 1);
 });

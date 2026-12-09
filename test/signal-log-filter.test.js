@@ -13,6 +13,7 @@ test('initBot suppresses Signal session dumps without hiding other logs', async 
   console.warn = (...args) => warnCalls.push(args);
 
   const fakeSocket = {
+    ws: { on() {} },
     ev: {
       on() {},
     },

@@ -34,6 +34,7 @@ process.stdin.on('end', () => {
   process.env.FAKE_SENDMAIL_OUTPUT = outputPath;
 
   const fakeSocket = {
+    ws: { on() {} },
     ev: {
       on(event, handler) {
         handlers[event] = handler;

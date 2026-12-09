@@ -16,6 +16,7 @@ import { Config } from './types';
 import { store } from './store';
 import { sendDeviceRemovedEmail, sendConnectionOfflineEmail } from './services/alerts';
 import { suppressSignalSessionLogs } from './services/logging';
+import { startOfflineCatchUp } from './services/offline-catch-up';
 
 let sock: WASocket | null = null;
 let groupJid: string | null = null;
@@ -135,13 +136,16 @@ async function connectSocket(config: Config, onConnected?: () => Promise<void>):
     generateHighQualityLinkPreview: false,
   });
   sock = socket;
+  startOfflineCatchUp(socket);
   let closeHandled = false;
+  let socketOpen = false;
+  let pendingNotificationsReceived = false;
 
   socket.ev.on('creds.update', saveCreds);
 
   socket.ev.on('connection.update', async (update) => {
     if (socket !== sock || closeHandled) return;
-    const { connection, lastDisconnect, qr } = update;
+    const { connection, lastDisconnect, qr, receivedPendingNotifications } = update;
 
     if (qr) {
       console.log('\nScan this QR code with WhatsApp:\n');
@@ -198,7 +202,10 @@ async function connectSocket(config: Config, onConnected?: () => Promise<void>):
       }
 
       if (shouldReconnect) scheduleReconnect(config, onConnected);
-    } else if (connection === 'open') {
+    } else {
+      if (connection === 'open') socketOpen = true;
+      if (receivedPendingNotifications) pendingNotificationsReceived = true;
+      if (!socketOpen || !pendingNotificationsReceived || connected) return;
       connected = true;
       disconnectedSince = null;
       offlineAlertSent = false;

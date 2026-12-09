@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const Module = require('node:module');
+const { EventEmitter } = require('node:events');
 const test = require('node:test');
 
 const config = { groupJid: '123@g.us', alertEmailTo: 'owner@example.com' };
@@ -29,7 +30,11 @@ function setup(t, { versionResult, versionError } = {}) {
         if (failSocket) { failSocket = false; throw new Error('socket setup failed'); }
         const handlers = {};
         const sent = [];
-        const socket = { options, handlers, sent,
+        const acknowledgements = [];
+        const socket = { options, handlers, sent, acknowledgements,
+          ws: new EventEmitter(),
+          async sendNode() {},
+          async sendMessageAck(node) { acknowledgements.push(node.attrs.id); },
           ev: { on(event, handler) { handlers[event] = handler; } },
           async sendMessage(...args) {
             sent.push(args);
@@ -91,7 +96,7 @@ test('continues reconnecting past five failures without duplicate or stale recon
     await h.tick(1);
     assert.equal(h.sockets.length, count + 1);
   }
-  await h.sockets.at(-1).handlers['connection.update']({ connection: 'open' });
+  await h.sockets.at(-1).handlers['connection.update']({ connection: 'open', receivedPendingNotifications: true });
   await h.sockets[0].handlers['connection.update'](close());
   await h.tick(300000);
   assert.equal(h.sockets.length, 10);
@@ -119,7 +124,7 @@ test('initial socket setup failure stays offline and retries without exiting', a
   assert.match(h.logs.join('\n'), /socket setup failed/);
   await h.tick(2000);
   assert.equal(h.sockets.length, 1);
-  await h.sockets[0].handlers['connection.update']({ connection: 'open' });
+  await h.sockets[0].handlers['connection.update']({ connection: 'open', receivedPendingNotifications: true });
   assert.equal(h.bot.getConnectionStatus().connected, true);
 });
 
@@ -127,7 +132,7 @@ test('late open from a closed socket cannot report healthy or cancel recovery', 
   const h = setup(t);
   await h.bot.initBot(config);
   await h.sockets[0].handlers['connection.update'](close());
-  await h.sockets[0].handlers['connection.update']({ connection: 'open' });
+  await h.sockets[0].handlers['connection.update']({ connection: 'open', receivedPendingNotifications: true });
   assert.equal(h.bot.getConnectionStatus().connected, false);
   await h.tick(2000);
   assert.equal(h.sockets.length, 2);
@@ -148,7 +153,7 @@ test('reports offline state and rejects sends until connected, including after l
   await h.bot.initBot(config);
   assert.equal(h.bot.getConnectionStatus().connected, false);
   await assert.rejects(h.bot.sendMessage('123@g.us', 'hello'), /not connected/i);
-  await h.sockets[0].handlers['connection.update']({ connection: 'open' });
+  await h.sockets[0].handlers['connection.update']({ connection: 'open', receivedPendingNotifications: true });
   await h.bot.sendMessage('123@g.us', 'hello');
   assert.equal(h.sockets[0].sent.length, 1);
   await h.sockets[0].handlers['connection.update'](close(401));
@@ -164,7 +169,7 @@ test('reports offline state and rejects sends until connected, including after l
 test('alerts after five minutes offline, retries failed mail, and rearms after recovery', async (t) => {
   const h = setup(t);
   await h.bot.initBot(config);
-  await h.sockets[0].handlers['connection.update']({ connection: 'open' });
+  await h.sockets[0].handlers['connection.update']({ connection: 'open', receivedPendingNotifications: true });
   await h.sockets[0].handlers['connection.update'](close());
   await h.tick(299999);
   assert.equal(h.emails.length, 0);
@@ -176,7 +181,7 @@ test('alerts after five minutes offline, retries failed mail, and rearms after r
   assert.deepEqual(h.emails, [{ recipient: config.alertEmailTo, code: 405, kind: 'offline' }]);
   await h.tick(60000);
   assert.equal(h.emails.length, 1);
-  await h.sockets.at(-1).handlers['connection.update']({ connection: 'open' });
+  await h.sockets.at(-1).handlers['connection.update']({ connection: 'open', receivedPendingNotifications: true });
   await h.sockets.at(-1).handlers['connection.update'](close(428));
   await h.tick(300000);
   assert.equal(h.emails.length, 2);
@@ -188,10 +193,10 @@ test('alerts if startup never reaches open and cancels alert after a brief outag
   await h.bot.initBot(config);
   await h.tick(300000);
   assert.equal(h.emails.length, 1);
-  await h.sockets[0].handlers['connection.update']({ connection: 'open' });
+  await h.sockets[0].handlers['connection.update']({ connection: 'open', receivedPendingNotifications: true });
   await h.sockets[0].handlers['connection.update'](close());
   await h.tick(2000);
-  await h.sockets[1].handlers['connection.update']({ connection: 'open' });
+  await h.sockets[1].handlers['connection.update']({ connection: 'open', receivedPendingNotifications: true });
   await h.tick(300000);
   assert.equal(h.emails.length, 1);
 });
@@ -199,7 +204,7 @@ test('alerts if startup never reaches open and cancels alert after a brief outag
 test('poll rejects when the intro succeeds but the poll send fails', async (t) => {
   const h = setup(t);
   await h.bot.initBot(config);
-  await h.sockets[0].handlers['connection.update']({ connection: 'open' });
+  await h.sockets[0].handlers['connection.update']({ connection: 'open', receivedPendingNotifications: true });
   h.failSendAt(2);
   await assert.rejects(h.bot.sendPoll(), /Connection Closed/);
   assert.equal(h.sockets[0].sent.length, 2);
@@ -210,7 +215,7 @@ test('poll rejects when the intro succeeds but the poll send fails', async (t) =
 test('poll without a configured group rejects instead of reporting success', async (t) => {
   const h = setup(t);
   await h.bot.initBot({ ...config, groupJid: '' });
-  await h.sockets[0].handlers['connection.update']({ connection: 'open' });
+  await h.sockets[0].handlers['connection.update']({ connection: 'open', receivedPendingNotifications: true });
   await assert.rejects(h.bot.sendPoll(), /No GROUP_JID/);
   assert.equal(h.sockets[0].sent.length, 0);
 });
@@ -230,3 +235,24 @@ for (const [name, options] of [
       'undefined would overwrite the installed Baileys default');
   });
 }
+
+
+test('handshake alone is not healthy until offline catch-up completes', async (t) => {
+  const h = setup(t);
+  await h.bot.initBot(config);
+  await h.sockets[0].handlers['connection.update']({ connection: 'open' });
+  assert.equal(h.bot.getConnectionStatus().connected, false);
+  await assert.rejects(h.bot.sendMessage('123@g.us', 'hello'), /not connected/i);
+  await h.sockets[0].handlers['connection.update']({ receivedPendingNotifications: true });
+  assert.equal(h.bot.getConnectionStatus().connected, true);
+  await h.bot.sendMessage('123@g.us', 'hello');
+  assert.equal(h.sockets[0].sent.length, 1);
+});
+
+test('bot wires top-level status acknowledgements on its active socket', async (t) => {
+  const h = setup(t);
+  await h.bot.initBot(config);
+  h.sockets[0].ws.emit('CB:status', { tag: 'status', attrs: { id: 'status-1' } });
+  await flush();
+  assert.deepEqual(h.sockets[0].acknowledgements, ['status-1']);
+});

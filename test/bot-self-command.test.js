@@ -8,6 +8,7 @@ test('bot handles slash commands sent from its own WhatsApp account', async (t) 
   const sentMessages = [];
 
   const fakeSocket = {
+    ws: { on() {} },
     ev: {
       on(eventName, handler) {
         eventHandlers.set(eventName, handler);
@@ -60,7 +61,7 @@ test('bot handles slash commands sent from its own WhatsApp account', async (t) 
     port: 3000,
   });
 
-  await eventHandlers.get('connection.update')({ connection: 'open' });
+  await eventHandlers.get('connection.update')({ connection: 'open', receivedPendingNotifications: true });
   const handleMessagesUpsert = eventHandlers.get('messages.upsert');
   assert.equal(typeof handleMessagesUpsert, 'function');
 
