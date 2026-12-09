@@ -1,0 +1,232 @@
+const assert = require('node:assert/strict');
+const Module = require('node:module');
+const test = require('node:test');
+
+const config = { groupJid: '123@g.us', alertEmailTo: 'owner@example.com' };
+const close = (code = 405) => ({
+  connection: 'close', lastDisconnect: { error: { output: { statusCode: code } } },
+});
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+function setup(t, { versionResult, versionError } = {}) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 0 });
+  const sockets = [];
+  const logs = [];
+  const emails = [];
+  let failSocket = false;
+  let failEmail = false;
+  let sendFailureAt = null;
+  const modulePath = require.resolve('../dist/bot.js');
+  const originalLoad = Module._load;
+  const originalError = console.error;
+  const originalWarn = console.warn;
+  console.error = (...args) => logs.push(args.join(' '));
+  console.warn = (...args) => logs.push(args.join(' '));
+  Module._load = function(request, parent, isMain) {
+    if (request === '@whiskeysockets/baileys') return {
+      __esModule: true,
+      default(options) {
+        if (failSocket) { failSocket = false; throw new Error('socket setup failed'); }
+        const handlers = {};
+        const sent = [];
+        const socket = { options, handlers, sent,
+          ev: { on(event, handler) { handlers[event] = handler; } },
+          async sendMessage(...args) {
+            sent.push(args);
+            if (sent.length === sendFailureAt) throw new Error('Connection Closed');
+          },
+        };
+        sockets.push(socket);
+        return socket;
+      },
+      DisconnectReason: { loggedOut: 401 },
+      jidNormalizedUser: (jid) => jid,
+      async useMultiFileAuthState() { return { state: { creds: {}, keys: {} }, saveCreds() {} }; },
+      makeCacheableSignalKeyStore: (keys) => keys,
+      async fetchLatestBaileysVersion() {
+        if (versionError) throw versionError;
+        return versionResult || { version: [2, 3000, 1234567890], isLatest: true };
+      },
+    };
+    if (request === './store') return { store: { load() {} } };
+    if (request === './services/poll') return { createPollData: () => ({
+      introMessage: 'Movies to vote on',
+      pollData: { name: 'Movie night', values: ['Arrival (2016)'], selectableCount: 1 },
+    }) };
+    if (request === './services/alerts') return {
+      async sendDeviceRemovedEmail(recipient) { emails.push({ recipient, kind: 'logout' }); },
+      async sendConnectionOfflineEmail(recipient, code) {
+        if (failEmail) { failEmail = false; throw new Error('sendmail unavailable'); }
+        emails.push({ recipient, code, kind: 'offline' });
+      },
+    };
+    return originalLoad.call(this, request, parent, isMain);
+  };
+  delete require.cache[modulePath];
+  const bot = require(modulePath);
+  t.after(() => {
+    Module._load = originalLoad;
+    console.error = originalError;
+    console.warn = originalWarn;
+    delete require.cache[modulePath];
+  });
+  return { bot, sockets, logs, emails,
+    failNextSocket() { failSocket = true; },
+    failNextEmail() { failEmail = true; },
+    failSendAt(number) { sendFailureAt = number; },
+    async tick(ms) { t.mock.timers.tick(ms); await flush(); },
+  };
+}
+
+test('continues reconnecting past five failures without duplicate or stale reconnects', async (t) => {
+  const h = setup(t);
+  await h.bot.initBot(config);
+  for (const delay of [2000, 4000, 8000, 16000, 30000, 60000, 120000, 240000, 300000]) {
+    const socket = h.sockets.at(-1);
+    await socket.handlers['connection.update'](close());
+    await socket.handlers['connection.update'](close());
+    const count = h.sockets.length;
+    await h.tick(delay - 1);
+    assert.equal(h.sockets.length, count);
+    await h.tick(1);
+    assert.equal(h.sockets.length, count + 1);
+  }
+  await h.sockets.at(-1).handlers['connection.update']({ connection: 'open' });
+  await h.sockets[0].handlers['connection.update'](close());
+  await h.tick(300000);
+  assert.equal(h.sockets.length, 10);
+  assert.equal(h.bot.getConnectionStatus().connected, true);
+});
+
+test('recovers when reconnect socket initialization throws', async (t) => {
+  const h = setup(t);
+  await h.bot.initBot(config);
+  await h.sockets[0].handlers['connection.update'](close());
+  h.failNextSocket();
+  await h.tick(2000);
+  assert.equal(h.sockets.length, 1);
+  assert.match(h.logs.join('\n'), /socket setup failed/);
+  await h.tick(4000);
+  assert.equal(h.sockets.length, 2);
+});
+
+test('initial socket setup failure stays offline and retries without exiting', async (t) => {
+  const h = setup(t);
+  h.failNextSocket();
+  await h.bot.initBot(config);
+  assert.equal(h.bot.getConnectionStatus().connected, false);
+  assert.equal(h.sockets.length, 0);
+  assert.match(h.logs.join('\n'), /socket setup failed/);
+  await h.tick(2000);
+  assert.equal(h.sockets.length, 1);
+  await h.sockets[0].handlers['connection.update']({ connection: 'open' });
+  assert.equal(h.bot.getConnectionStatus().connected, true);
+});
+
+test('late open from a closed socket cannot report healthy or cancel recovery', async (t) => {
+  const h = setup(t);
+  await h.bot.initBot(config);
+  await h.sockets[0].handlers['connection.update'](close());
+  await h.sockets[0].handlers['connection.update']({ connection: 'open' });
+  assert.equal(h.bot.getConnectionStatus().connected, false);
+  await h.tick(2000);
+  assert.equal(h.sockets.length, 2);
+});
+
+test('reconnect fetches a fresh protocol rather than reusing the failed version', async (t) => {
+  const versionResult = { version: [2, 3000, 1234567890], isLatest: true };
+  const h = setup(t, { versionResult });
+  await h.bot.initBot(config);
+  await h.sockets[0].handlers['connection.update'](close());
+  versionResult.version = [2, 3000, 1234567891];
+  await h.tick(2000);
+  assert.deepEqual(h.sockets[1].options.version, [2, 3000, 1234567891]);
+});
+
+test('reports offline state and rejects sends until connected, including after logout', async (t) => {
+  const h = setup(t);
+  await h.bot.initBot(config);
+  assert.equal(h.bot.getConnectionStatus().connected, false);
+  await assert.rejects(h.bot.sendMessage('123@g.us', 'hello'), /not connected/i);
+  await h.sockets[0].handlers['connection.update']({ connection: 'open' });
+  await h.bot.sendMessage('123@g.us', 'hello');
+  assert.equal(h.sockets[0].sent.length, 1);
+  await h.sockets[0].handlers['connection.update'](close(401));
+  const state = h.bot.getConnectionStatus();
+  assert.equal(state.connected, false);
+  assert.equal(state.lastDisconnectCode, 401);
+  await h.tick(600000);
+  assert.equal(h.sockets.length, 1);
+  assert.equal(h.emails.length, 1);
+  assert.equal(h.emails[0].kind, 'logout');
+});
+
+test('alerts after five minutes offline, retries failed mail, and rearms after recovery', async (t) => {
+  const h = setup(t);
+  await h.bot.initBot(config);
+  await h.sockets[0].handlers['connection.update']({ connection: 'open' });
+  await h.sockets[0].handlers['connection.update'](close());
+  await h.tick(299999);
+  assert.equal(h.emails.length, 0);
+  h.failNextEmail();
+  await h.tick(1);
+  assert.equal(h.emails.length, 0);
+  assert.match(h.logs.join('\n'), /sendmail unavailable/);
+  await h.tick(60000);
+  assert.deepEqual(h.emails, [{ recipient: config.alertEmailTo, code: 405, kind: 'offline' }]);
+  await h.tick(60000);
+  assert.equal(h.emails.length, 1);
+  await h.sockets.at(-1).handlers['connection.update']({ connection: 'open' });
+  await h.sockets.at(-1).handlers['connection.update'](close(428));
+  await h.tick(300000);
+  assert.equal(h.emails.length, 2);
+  assert.equal(h.emails[1].code, 428);
+});
+
+test('alerts if startup never reaches open and cancels alert after a brief outage', async (t) => {
+  const h = setup(t);
+  await h.bot.initBot(config);
+  await h.tick(300000);
+  assert.equal(h.emails.length, 1);
+  await h.sockets[0].handlers['connection.update']({ connection: 'open' });
+  await h.sockets[0].handlers['connection.update'](close());
+  await h.tick(2000);
+  await h.sockets[1].handlers['connection.update']({ connection: 'open' });
+  await h.tick(300000);
+  assert.equal(h.emails.length, 1);
+});
+
+test('poll rejects when the intro succeeds but the poll send fails', async (t) => {
+  const h = setup(t);
+  await h.bot.initBot(config);
+  await h.sockets[0].handlers['connection.update']({ connection: 'open' });
+  h.failSendAt(2);
+  await assert.rejects(h.bot.sendPoll(), /Connection Closed/);
+  assert.equal(h.sockets[0].sent.length, 2);
+  assert.equal(h.sockets[0].sent[0][1].text, 'Movies to vote on');
+  assert.equal(h.sockets[0].sent[1][1].poll.name, 'Movie night');
+});
+
+test('poll without a configured group rejects instead of reporting success', async (t) => {
+  const h = setup(t);
+  await h.bot.initBot({ ...config, groupJid: '' });
+  await h.sockets[0].handlers['connection.update']({ connection: 'open' });
+  await assert.rejects(h.bot.sendPoll(), /No GROUP_JID/);
+  assert.equal(h.sockets[0].sent.length, 0);
+});
+
+for (const [name, options] of [
+  ['upstream fallback', { versionResult: { version: [2, 3000, 1234567890], isLatest: false } }],
+  ['request failure', { versionError: new Error('network unavailable') }],
+  ['malformed response', { versionResult: { version: [2, 'bad', 3], isLatest: true } }],
+]) {
+  test(`logs a visible protocol warning on ${name}`, async (t) => {
+    const h = setup(t, options);
+    await h.bot.initBot(config);
+    assert.match(h.logs.join('\n'), /protocol.*fallback|fallback.*protocol/i);
+    assert.equal(h.sockets.length, 1);
+    assert.equal(h.sockets[0].options.version, undefined);
+    assert.equal(Object.hasOwn(h.sockets[0].options, 'version'), false,
+      'undefined would overwrite the installed Baileys default');
+  });
+}

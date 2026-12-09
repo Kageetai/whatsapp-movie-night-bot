@@ -25,6 +25,9 @@ function loadBotWithFakeBaileys(t) {
         default() {
           return fakeSocket;
         },
+        async fetchLatestBaileysVersion() {
+          return { version: [2, 3000, 1234567890], isLatest: true };
+        },
         DisconnectReason: { loggedOut: 401 },
         async useMultiFileAuthState() {
           return {
@@ -55,7 +58,7 @@ function loadBotWithFakeBaileys(t) {
 }
 
 test('sends the suggestion reminder to the configured group', async (t) => {
-  const { bot, sentMessages } = loadBotWithFakeBaileys(t);
+  const { bot, sentMessages, eventHandlers } = loadBotWithFakeBaileys(t);
   await bot.initBot({
     tmdbApiKey: 'test-key',
     groupJid: '123456789@g.us',
@@ -65,6 +68,7 @@ test('sends the suggestion reminder to the configured group', async (t) => {
     port: 3000,
   });
 
+  await eventHandlers.get('connection.update')({ connection: 'open' });
   await bot.sendSuggestionReminder?.();
 
   assert.equal(sentMessages.length, 1);

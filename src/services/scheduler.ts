@@ -24,6 +24,8 @@ export class Scheduler {
   private reminderCronJob: ScheduledTask | null = null;
   private resetCronJob: ScheduledTask | null = null;
   private reminderInProgress = false;
+  private pollInProgress = false;
+  private resetPending = false;
 
   constructor(config: SchedulerConfig, reminderStore: ReminderStore = store) {
     this.config = config;
@@ -67,7 +69,11 @@ export class Scheduler {
       cronExpression,
       async () => {
         console.log('Poll time triggered by scheduler');
-        await this.triggerPoll();
+        try {
+          await this.triggerPoll();
+        } catch (error) {
+          console.error('Failed to send poll; suggestions retained:', error);
+        }
       },
       {
         timezone,
@@ -106,13 +112,36 @@ export class Scheduler {
   }
 
   async triggerPoll(): Promise<void> {
-    if (this.pollCallback) {
-      store.lock();
+    if (this.pollInProgress) throw new Error('Poll send already in progress');
+    if (!this.pollCallback || store.wasPollSent()) return;
+    this.pollInProgress = true;
+    store.lock();
+    try {
       await this.pollCallback();
+      store.markPollSent();
+    } catch (error) {
+      store.unlock();
+      throw error;
+    } finally {
+      this.pollInProgress = false;
+      if (this.resetPending) {
+        this.resetPending = false;
+        this.reset();
+      }
     }
   }
 
   reset(): void {
+    if (this.pollInProgress) {
+      this.resetPending = true;
+      console.warn('Weekly reset deferred: poll send in progress');
+      return;
+    }
+    if (store.getSuggestionCount() > 0 && !store.wasPollSent()) {
+      store.unlock();
+      console.warn('Weekly reset skipped: unsent suggestions retained for the next poll');
+      return;
+    }
     store.reset();
     console.log('Suggestions reset for new week');
   }

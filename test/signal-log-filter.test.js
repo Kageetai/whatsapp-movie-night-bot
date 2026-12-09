@@ -32,6 +32,9 @@ test('initBot suppresses Signal session dumps without hiding other logs', async 
           console.warn('Useful dependency warning', 43);
           return fakeSocket;
         },
+        async fetchLatestBaileysVersion() {
+          return { version: [2, 3000, 1234567890], isLatest: true };
+        },
         DisconnectReason: { loggedOut: 401 },
         async useMultiFileAuthState() {
           return {

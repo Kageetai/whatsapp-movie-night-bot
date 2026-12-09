@@ -49,6 +49,9 @@ process.stdin.on('end', () => {
         default() {
           return fakeSocket;
         },
+        async fetchLatestBaileysVersion() {
+          return { version: [2, 3000, 1234567890], isLatest: true };
+        },
         DisconnectReason: { loggedOut: 401 },
         async useMultiFileAuthState() {
           return {
@@ -118,4 +121,12 @@ process.stdin.on('end', () => {
   assert.match(storageEmail, /^Subject: \[Movie Night Bot\] WhatsApp auth storage warning$/m);
   assert.match(storageEmail, /auth_info uses 11\.0 MiB of disk space/);
   assert.match(storageEmail, /No files have been deleted/);
+
+  const { sendConnectionOfflineEmail } = require('../dist/services/alerts.js');
+  await sendConnectionOfflineEmail('owner@example.com', 405);
+  const offlineEmail = fs.readFileSync(outputPath, 'utf8');
+  assert.match(offlineEmail, /^Subject: \[Movie Night Bot\] WhatsApp connection offline$/m);
+  assert.match(offlineEmail, /at least 5 minutes/);
+  assert.match(offlineEmail, /Last disconnect status: 405/);
+  assert.match(offlineEmail, /Automatic reconnection continues/);
 });

@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const Module = require('node:module');
 const test = require('node:test');
 
-test('initBot uses the installed Baileys protocol and skips history synchronization', async (t) => {
+test('initBot fetches the current protocol with a timeout and skips history synchronization', async (t) => {
   const { jidNormalizedUser } = await import('@whiskeysockets/baileys');
   const originalLoad = Module._load;
   const creds = {};
@@ -32,9 +32,10 @@ test('initBot uses the installed Baileys protocol and skips history synchronizat
             async saveCreds() {},
           };
         },
-        async fetchLatestBaileysVersion() {
+        async fetchLatestBaileysVersion(options) {
+          assert.equal(options.timeout, 10000);
           fetchLatestVersionCalls += 1;
-          return { version: [9, 9, 9] };
+          return { version: [2, 3000, 1234567890], isLatest: true };
         },
         makeCacheableSignalKeyStore(keys) {
           return keys;
@@ -61,13 +62,9 @@ test('initBot uses the installed Baileys protocol and skips history synchronizat
     port: 3000,
   });
 
-  assert.equal(fetchLatestVersionCalls, 0, 'must not fetch a protocol version from Baileys master');
+  assert.equal(fetchLatestVersionCalls, 1);
   assert.ok(socketOptions, 'must create a WhatsApp socket');
-  assert.equal(
-    Object.prototype.hasOwnProperty.call(socketOptions, 'version'),
-    false,
-    'must let the installed Baileys release select its matching protocol version'
-  );
+  assert.deepEqual(socketOptions.version, [2, 3000, 1234567890]);
   assert.equal(
     socketOptions.shouldSyncHistoryMessage({}),
     false,

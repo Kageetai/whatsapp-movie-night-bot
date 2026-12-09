@@ -25,6 +25,9 @@ test('bot handles slash commands sent from its own WhatsApp account', async (t) 
         default() {
           return fakeSocket;
         },
+        async fetchLatestBaileysVersion() {
+          return { version: [2, 3000, 1234567890], isLatest: true };
+        },
         DisconnectReason: { loggedOut: 401 },
         async useMultiFileAuthState() {
           return {
@@ -57,6 +60,7 @@ test('bot handles slash commands sent from its own WhatsApp account', async (t) 
     port: 3000,
   });
 
+  await eventHandlers.get('connection.update')({ connection: 'open' });
   const handleMessagesUpsert = eventHandlers.get('messages.upsert');
   assert.equal(typeof handleMessagesUpsert, 'function');
 

@@ -37,6 +37,14 @@ export function sendDeviceRemovedEmail(recipient: string): Promise<void> {
   ]));
 }
 
+export function sendConnectionOfflineEmail(recipient: string, statusCode: number | null): Promise<void> {
+  return sendEmail(buildAlertEmail(recipient, 'WhatsApp connection offline', [
+    'The bot has been disconnected from WhatsApp for at least 5 minutes.',
+    `Last disconnect status: ${statusCode ?? 'unknown'}. Automatic reconnection continues.`,
+    'Check the bot logs and Baileys protocol compatibility. Do not delete auth_info based on this alert.',
+  ]));
+}
+
 export function sendAuthStorageWarningEmail(recipient: string, bytes: number): Promise<void> {
   return sendEmail(buildAlertEmail(recipient, 'WhatsApp auth storage warning', [
     `auth_info uses ${(bytes / 1024 / 1024).toFixed(1)} MiB of disk space (warning threshold: 10 MiB).`,

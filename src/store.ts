@@ -9,6 +9,7 @@ interface PersistedData {
   suggestions: [string, Suggestion][];
   locked: boolean;
   reminderSentForDeadline?: string | null;
+  pollSent?: boolean;
 }
 
 export class SuggestionStore {
@@ -16,6 +17,7 @@ export class SuggestionStore {
   private pendingSuggestions: Map<string, PendingSuggestion> = new Map();
   private locked: boolean = false;
   private reminderSentForDeadline: string | null = null;
+  private pollSent = false;
 
   constructor(private dataFile: string = DATA_FILE) {}
 
@@ -36,6 +38,7 @@ export class SuggestionStore {
       );
       this.locked = data.locked;
       this.reminderSentForDeadline = data.reminderSentForDeadline || null;
+      this.pollSent = data.pollSent === true;
 
       console.log(`Loaded ${this.suggestions.size} suggestions from storage`);
     } catch (error) {
@@ -54,6 +57,7 @@ export class SuggestionStore {
         suggestions: Array.from(this.suggestions.entries()),
         locked: this.locked,
         reminderSentForDeadline: this.reminderSentForDeadline,
+        pollSent: this.pollSent,
       };
 
       fs.writeFileSync(this.dataFile, JSON.stringify(data, null, 2));
@@ -77,6 +81,7 @@ export class SuggestionStore {
       suggestedByJid,
       timestamp: new Date(),
     });
+    this.pollSent = false;
 
     this.clearPendingSuggestion(suggestedByJid);
     this.save();
@@ -145,6 +150,15 @@ export class SuggestionStore {
     this.save();
   }
 
+  wasPollSent(): boolean {
+    return this.pollSent;
+  }
+
+  markPollSent(): void {
+    this.pollSent = true;
+    this.save();
+  }
+
   unlock(): void {
     this.locked = false;
     this.save();
@@ -155,6 +169,7 @@ export class SuggestionStore {
     this.pendingSuggestions.clear();
     this.locked = false;
     this.reminderSentForDeadline = null;
+    this.pollSent = false;
     this.save();
   }
 }

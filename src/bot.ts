@@ -4,6 +4,8 @@ import makeWASocket, {
   WASocket,
   makeCacheableSignalKeyStore,
   jidNormalizedUser,
+  fetchLatestBaileysVersion,
+  WAVersion,
 } from '@whiskeysockets/baileys';
 import { Boom } from '@hapi/boom';
 import * as qrcode from 'qrcode-terminal';
@@ -12,34 +14,103 @@ import { handleMessage } from './commands';
 import { createPollData } from './services/poll';
 import { Config } from './types';
 import { store } from './store';
-import { sendDeviceRemovedEmail } from './services/alerts';
+import { sendDeviceRemovedEmail, sendConnectionOfflineEmail } from './services/alerts';
 import { suppressSignalSessionLogs } from './services/logging';
 
 let sock: WASocket | null = null;
 let groupJid: string | null = null;
 let reconnectAttempts = 0;
 let deviceRemovedAlertSent = false;
-const MAX_RECONNECT_ATTEMPTS = 5;
+let connected = false;
+let disconnectedSince: number | null = null;
+let lastDisconnectCode: number | null = null;
+let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+let offlineMonitor: ReturnType<typeof setInterval> | undefined;
+let offlineAlertSent = false;
+let offlineAlertInProgress = false;
+const OFFLINE_ALERT_DELAY_MS = 5 * 60 * 1000;
 
 const logger = pino({ level: 'warn' });
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function monitorConnection(config: Config): void {
+  if (disconnectedSince === null) disconnectedSince = Date.now();
+  if (offlineMonitor) return;
+  offlineMonitor = setInterval(async () => {
+    if (connected || disconnectedSince === null || offlineAlertSent || offlineAlertInProgress ||
+        Date.now() - disconnectedSince < OFFLINE_ALERT_DELAY_MS) return;
+
+    const outage = disconnectedSince;
+    offlineAlertInProgress = true;
+    console.error(`WhatsApp offline for at least 5 minutes (last status: ${lastDisconnectCode}). Reconnection continues.`);
+    try {
+      if (config.alertEmailTo) {
+        await sendConnectionOfflineEmail(config.alertEmailTo, lastDisconnectCode);
+      } else {
+        console.error('Email alert not sent: ALERT_EMAIL_TO is not configured.');
+      }
+      if (disconnectedSince === outage) offlineAlertSent = true;
+    } catch (error) {
+      console.error('Failed to send offline alert email; will retry:', error);
+    } finally {
+      offlineAlertInProgress = false;
+    }
+  }, 60000);
+  offlineMonitor.unref();
 }
 
 export async function initBot(
   config: Config,
   onConnected?: () => Promise<void>
-): Promise<WASocket> {
+): Promise<WASocket | null> {
   suppressSignalSessionLogs();
   groupJid = config.groupJid;
 
   // Load persisted suggestions from storage
   store.load();
+  monitorConnection(config);
+  return connectSocket(config, onConnected).catch((error) => {
+    console.error('Failed to initialize WhatsApp:', error);
+    scheduleReconnect(config, onConnected);
+    return null;
+  });
+}
 
+function scheduleReconnect(config: Config, onConnected?: () => Promise<void>): void {
+  if (reconnectTimer) return;
+  reconnectAttempts++;
+  const delayMs = reconnectAttempts <= 5
+    ? Math.min(1000 * 2 ** reconnectAttempts, 30000)
+    : Math.min(60000 * 2 ** Math.min(reconnectAttempts - 6, 3), 300000);
+  console.log(`Reconnecting in ${delayMs / 1000}s (attempt ${reconnectAttempts})...`);
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = undefined;
+    connectSocket(config, onConnected).catch((error) => {
+      console.error('Failed to reconnect WhatsApp:', error);
+      scheduleReconnect(config, onConnected);
+    });
+  }, delayMs);
+  reconnectTimer.unref();
+}
+
+async function connectSocket(config: Config, onConnected?: () => Promise<void>): Promise<WASocket> {
+  sock = null;
+  connected = false;
   const { state, saveCreds } = await useMultiFileAuthState('./auth_info');
+  let version: WAVersion | undefined;
+  try {
+    const result = await fetchLatestBaileysVersion({ timeout: 10000 });
+    if (!result.isLatest || !Array.isArray(result.version) || result.version.length !== 3 ||
+        !result.version.every((part) => Number.isSafeInteger(part) && part >= 0)) {
+      throw new Error('Current protocol version unavailable or invalid');
+    }
+    version = result.version;
+    console.log(`WhatsApp protocol version: ${version.join('.')}`);
+  } catch (error) {
+    console.warn('WhatsApp protocol fallback: using the installed Baileys version.', error);
+  }
 
-  sock = makeWASocket({
+  const socket = makeWASocket({
+    ...(version ? { version } : {}),
     auth: {
       creds: state.creds,
       keys: makeCacheableSignalKeyStore(state.keys, logger),
@@ -63,10 +134,13 @@ export async function initBot(
     },
     generateHighQualityLinkPreview: false,
   });
+  sock = socket;
+  let closeHandled = false;
 
-  sock.ev.on('creds.update', saveCreds);
+  socket.ev.on('creds.update', saveCreds);
 
-  sock.ev.on('connection.update', async (update) => {
+  socket.ev.on('connection.update', async (update) => {
+    if (socket !== sock || closeHandled) return;
     const { connection, lastDisconnect, qr } = update;
 
     if (qr) {
@@ -75,8 +149,19 @@ export async function initBot(
     }
 
     if (connection === 'close') {
+      closeHandled = true;
+      connected = false;
       const statusCode = (lastDisconnect?.error as Boom)?.output?.statusCode;
+      lastDisconnectCode = statusCode ?? null;
       const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
+      if (shouldReconnect) monitorConnection(config);
+      else {
+        if (disconnectedSince === null) disconnectedSince = Date.now();
+        clearInterval(offlineMonitor);
+        offlineMonitor = undefined;
+        clearTimeout(reconnectTimer);
+        reconnectTimer = undefined;
+      }
 
       console.log(
         'Connection closed, status:',
@@ -112,16 +197,16 @@ export async function initBot(
         }
       }
 
-      if (shouldReconnect && reconnectAttempts < MAX_RECONNECT_ATTEMPTS) {
-        reconnectAttempts++;
-        const delayMs = Math.min(1000 * Math.pow(2, reconnectAttempts), 30000);
-        console.log(`Reconnecting in ${delayMs / 1000}s (attempt ${reconnectAttempts}/${MAX_RECONNECT_ATTEMPTS})...`);
-        await delay(delayMs);
-        initBot(config, onConnected);
-      } else if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
-        console.error('Max reconnection attempts reached. Please restart the bot.');
-      }
+      if (shouldReconnect) scheduleReconnect(config, onConnected);
     } else if (connection === 'open') {
+      connected = true;
+      disconnectedSince = null;
+      offlineAlertSent = false;
+      deviceRemovedAlertSent = false;
+      clearInterval(offlineMonitor);
+      offlineMonitor = undefined;
+      clearTimeout(reconnectTimer);
+      reconnectTimer = undefined;
       reconnectAttempts = 0;
       console.log('Connected to WhatsApp!');
       if (groupJid) {
@@ -142,7 +227,8 @@ export async function initBot(
     }
   });
 
-  sock.ev.on('messages.upsert', async (m) => {
+  socket.ev.on('messages.upsert', async (m) => {
+    if (socket !== sock) return;
     for (const msg of m.messages) {
       if (!msg.message) continue;
 
@@ -194,12 +280,12 @@ export async function initBot(
     }
   });
 
-  return sock;
+  return socket;
 }
 
 export async function sendMessage(jid: string, text: string): Promise<void> {
-  if (!sock) {
-    throw new Error('Bot not initialized');
+  if (!sock || !connected) {
+    throw new Error('WhatsApp not connected');
   }
 
   await sock.sendMessage(jid, { text });
@@ -210,8 +296,8 @@ export async function sendImageWithCaption(
   imageUrl: string,
   caption: string
 ): Promise<void> {
-  if (!sock) {
-    throw new Error('Bot not initialized');
+  if (!sock || !connected) {
+    throw new Error('WhatsApp not connected');
   }
 
   try {
@@ -237,13 +323,12 @@ export async function sendSuggestionReminder(): Promise<void> {
 }
 
 export async function sendPoll(): Promise<void> {
-  if (!sock) {
-    throw new Error('Bot not initialized');
+  if (!sock || !connected) {
+    throw new Error('WhatsApp not connected');
   }
 
   if (!groupJid) {
-    console.error('No GROUP_JID configured, cannot send poll');
-    return;
+    throw new Error('No GROUP_JID configured, cannot send poll');
   }
 
   const pollData = createPollData();
@@ -275,4 +360,18 @@ export function getSocket(): WASocket | null {
 
 export function getGroupJid(): string | null {
   return groupJid;
+}
+
+export function getConnectionStatus(): {
+  connected: boolean;
+  disconnectedSince: string | null;
+  lastDisconnectCode: number | null;
+  reconnectAttempts: number;
+} {
+  return {
+    connected,
+    disconnectedSince: disconnectedSince === null ? null : new Date(disconnectedSince).toISOString(),
+    lastDisconnectCode,
+    reconnectAttempts,
+  };
 }

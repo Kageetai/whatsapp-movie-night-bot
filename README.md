@@ -89,6 +89,22 @@ After suggesting a movie, reply **"yes"** to confirm your selection.
 
 ## Session Persistence
 
+### Connection recovery and health
+
+The bot fetches the current WhatsApp protocol version before each connection attempt, with a 10-second timeout. If fetching fails or returns an invalid version, it logs a protocol fallback warning and uses the installed Baileys release's default. No authentication files are changed. This can recover version-expiry failures such as status 405, but does not guarantee compatibility with future WhatsApp protocol changes; Baileys upgrades still need testing.
+
+Temporary disconnects retry after 2, 4, 8, 16, and 30 seconds, then 1, 2, 4, and at most 5 minutes between attempts. Successful connection resets the backoff. Status 401 means re-pairing is required and stops retries. Initial connection and reconnection setup errors are logged and retried as well.
+
+`GET /health` returns HTTP 200 only while WhatsApp is connected, and HTTP 503 during startup, disconnection, or logout. Its `whatsapp` object includes `connected`, `disconnectedSince`, `lastDisconnectCode`, and `reconnectAttempts`. Configure an external uptime monitor to alert on sustained 503 responses or an unreachable server; Supervisor's `RUNNING` state alone does not establish WhatsApp connectivity. The endpoint reports connection state, not an end-to-end message delivery test.
+
+After five minutes continuously offline, the bot logs an error and emails `ALERT_EMAIL_TO` through local `sendmail`. Successful alerts are sent once per outage; failed deliveries retry every minute. A successful connection rearms the alert. Logout retains the immediate re-pairing alert described below. An external monitor is still needed for a stopped process or unreachable host, since the bot cannot email while it is not running.
+
+### Unsent polls and weekly resets
+
+Poll delivery is recorded in `data/suggestions.json` only after all send operations complete successfully, including both the introduction and poll when suggestions exist. A failed send unlocks submissions and retains suggestions. Saturday's reset preserves any suggestions without a successful delivery record, including legacy files without the new `pollSent` field. They carry over into the next scheduled poll; missed polls are not automatically sent on reconnect. After recovery, an operator can use the existing `/trigger-poll` endpoint to send them sooner.
+
+Successful delivery stays recorded across restarts, prevents another send in the same cycle, and allows the normal Saturday reset. Concurrent poll sends are rejected. A reset during a send is deferred until that send finishes, then clears delivered suggestions or preserves unsent ones. A send that fails after WhatsApp accepted it can still have an uncertain outcome; a later retry can duplicate that message. No suggestions are discarded on that assumption.
+
 The WhatsApp session is stored in `auth_info/`. On Render's free tier, this directory is ephemeral. You'll need to re-scan the QR code after each deploy.
 
 When `GROUP_JID` is configured, unrelated incoming chats are ignored before decryption. The configured group, the linked account's own devices, and WhatsApp system traffic remain enabled. Without `GROUP_JID`, filtering stays disabled for group discovery. This reduces new encryption-session files from unrelated chats; it does not remove existing files or cap authentication storage. Check usage with `du -sh auth_info`; do not delete session files by age.
