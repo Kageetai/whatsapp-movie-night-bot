@@ -12,8 +12,6 @@ export function createServer(port: number): express.Application {
       status: whatsapp.connected ? 'ok' : 'offline',
       whatsapp,
       timestamp: new Date().toISOString(),
-      suggestions: store.getSuggestionCount(),
-      locked: store.isLocked(),
     });
   });
 

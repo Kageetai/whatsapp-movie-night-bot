@@ -23,5 +23,7 @@ test('health returns 503 while WhatsApp is unavailable and 200 after recovery', 
     assert.equal(status, connected ? 200 : 503);
     assert.equal(body.status, connected ? 'ok' : 'offline');
     assert.equal(body.whatsapp.connected, connected);
+    assert.equal(Object.hasOwn(body, 'suggestions'), false);
+    assert.equal(Object.hasOwn(body, 'locked'), false);
   }
 });
