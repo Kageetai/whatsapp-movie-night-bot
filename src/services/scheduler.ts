@@ -186,29 +186,30 @@ export class Scheduler {
     return new Date(Date.UTC(part('year'), part('month') - 1, part('day'), part('hour'), part('minute')));
   }
 
-  private calendarInstant(calendar: Date): Date {
+  private calendarInstant(calendar: Date): Date | null {
     const target = calendar.getTime();
-    let candidate = target;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const correction = target - this.localCalendar(new Date(candidate)).getTime();
-      candidate += correction;
-      if (correction === 0) break;
-    }
-    return new Date(candidate);
+    // Sample both sides of a transition, validate candidates, and choose the first fold.
+    const offsets = new Set([-36, 0, 36].map(hours => {
+      const sample = target + hours * 60 * 60 * 1000;
+      return this.localCalendar(new Date(sample)).getTime() - sample;
+    }));
+    const candidates = [...offsets].map(offset => target - offset)
+      .filter(instant => this.localCalendar(new Date(instant)).getTime() === target);
+    return candidates.length ? new Date(Math.min(...candidates)) : null;
   }
 
   getNextDeadline(now = new Date()): Date {
     const { deadlineDay, deadlineHour } = this.config;
-    const calendar = this.localCalendar(now);
-    let days = (deadlineDay - calendar.getUTCDay() + 7) % 7;
-    const target = new Date(calendar);
-    target.setUTCDate(target.getUTCDate() + days);
+    const target = this.localCalendar(now);
+    target.setUTCDate(target.getUTCDate() + (deadlineDay - target.getUTCDay() + 7) % 7);
     target.setUTCHours(deadlineHour, 0, 0, 0);
-    if (this.calendarInstant(target).getTime() < now.getTime()) {
-      days += 7;
-      target.setUTCDate(calendar.getUTCDate() + days);
+    for (let week = 0; week < 3; week++) {
+      const instant = this.calendarInstant(target);
+      if (instant && instant.getTime() >= now.getTime()) return instant;
+      // A nonexistent local hour has no cron occurrence that week.
+      target.setUTCDate(target.getUTCDate() + 7);
     }
-    return this.calendarInstant(target);
+    throw new Error('Cannot resolve configured deadline');
   }
 
   getTimeUntilDeadline(): string {

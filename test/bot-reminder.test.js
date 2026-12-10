@@ -36,6 +36,7 @@ function loadBotWithFakeBaileys(t) {
             async saveCreds() {},
           };
         },
+        jidNormalizedUser: jid => jid.replace(/:\d+@/, '@'),
         makeCacheableSignalKeyStore(keys) {
           return keys;
         },

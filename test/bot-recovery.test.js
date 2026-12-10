@@ -302,3 +302,29 @@ test('logout without configured recipient starts no retry timer', async (t) => {
   await h.tick(600000);
   assert.equal(h.logoutAttempts, 0); assert.equal(h.sockets.length, 1);
 });
+
+test('catch-up commands wait for completion and then execute exactly once', async (t) => {
+  const h = setup(t); await h.bot.initBot(config);
+  const handlers = h.sockets[0].handlers;
+  await handlers['connection.update']({ connection: 'open' });
+  await handlers['messages.upsert']({ messages: [{
+    key: { remoteJid: config.groupJid, participant: 'user' }, message: { conversation: '/suggest Arrival' },
+  }] });
+  assert.equal(h.commands.length, 0);
+  await handlers['connection.update']({ receivedPendingNotifications: true });
+  assert.equal(h.commands.length, 1);
+  assert.deepEqual(h.commands[0].slice(0, 3), ['/suggest Arrival', 'user', 'Unknown']);
+  await handlers['connection.update']({ receivedPendingNotifications: true });
+  assert.equal(h.commands.length, 1);
+});
+
+test('closed socket discards queued catch-up commands before a replacement becomes ready', async (t) => {
+  const h = setup(t); await h.bot.initBot(config);
+  const handlers = h.sockets[0].handlers;
+  await handlers['messages.upsert']({ messages: [{
+    key: { remoteJid: config.groupJid, participant: 'user' }, message: { conversation: '/suggest Arrival' },
+  }] });
+  await handlers['connection.update'](close()); await h.tick(2000);
+  await h.sockets[1].handlers['connection.update']({ connection: 'open', receivedPendingNotifications: true });
+  assert.equal(h.commands.length, 0);
+});

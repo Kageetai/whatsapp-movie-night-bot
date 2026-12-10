@@ -17,6 +17,7 @@ interface PersistedData {
 }
 
 export class StorageError extends Error {}
+export class PersistenceUncertainError extends StorageError {}
 
 function emptyState(): PersistedData {
   return { schemaVersion: 2, cycleStart: null, suggestions: [], locked: false, reminderSentForDeadline: null, pollSent: false };
@@ -34,6 +35,7 @@ function validate(data: PersistedData): PersistedData {
   if (marker !== null && (typeof marker !== 'string' || !Number.isFinite(Date.parse(marker)))) {
     throw new StorageError('Invalid reminder deadline');
   }
+  if (data.pollSent && !data.locked) throw new StorageError('Delivered poll must remain locked until rollover');
   if (data.pollPending !== undefined && typeof data.pollPending !== 'boolean') throw new StorageError('Invalid poll intent');
   const reminderPending = data.reminderPendingForDeadline ?? null;
   if (reminderPending !== null && (typeof reminderPending !== 'string' || !Number.isFinite(Date.parse(reminderPending)))) throw new StorageError('Invalid reminder intent');
@@ -63,7 +65,7 @@ function validate(data: PersistedData): PersistedData {
       imdbId: movie.imdbId ?? null, imdbUrl: movie.imdbUrl ?? null,
     } }];
   });
-  return { schemaVersion: 2, cycleStart, suggestions, locked: data.locked, reminderSentForDeadline: marker, pollSent: data.pollSent ?? false, pollPending: data.pollPending ?? false, reminderPendingForDeadline: reminderPending };
+  return { schemaVersion: 2, cycleStart, suggestions, locked: data.locked, reminderSentForDeadline: marker, pollSent: data.pollSent ?? false, pollPending: data.pollPending ?? (data.locked && !data.pollSent), reminderPendingForDeadline: reminderPending };
 }
 
 export class SuggestionStore {
@@ -95,6 +97,7 @@ export class SuggestionStore {
     let temporary: string | undefined;
     let fd: number | undefined;
     let replaced = false;
+    let created = false;
     try {
       const serialized = JSON.stringify(candidate, null, 2);
       const validated = validate(JSON.parse(serialized));
@@ -102,6 +105,7 @@ export class SuggestionStore {
       fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
       temporary = path.join(directory, `.${path.basename(this.dataFile)}.${randomUUID()}.tmp`);
       fd = fs.openSync(temporary, 'wx', 0o600);
+      created = true;
       fs.writeFileSync(fd, serialized, 'utf8');
       fs.fsyncSync(fd);
       fs.closeSync(fd);
@@ -113,18 +117,19 @@ export class SuggestionStore {
       try { fs.fsyncSync(directoryFd); } finally { fs.closeSync(directoryFd); }
     } catch (error) {
       if (replaced) this.unavailable = true;
-      throw new StorageError(replaced
+      const ErrorType = replaced ? PersistenceUncertainError : StorageError;
+      throw new ErrorType(replaced
         ? 'Persistence uncertain after replacement; recovery required'
         : `Failed to persist suggestions: ${error instanceof Error ? error.message : 'storage error'}`, { cause: error });
     } finally {
       if (fd !== undefined) { try { fs.closeSync(fd); } catch { /* Preserve original failure. */ } }
-      if (temporary && !replaced) { try { fs.unlinkSync(temporary); } catch { /* Never touch another attempt's file. */ } }
+      if (temporary && created && !replaced) { try { fs.unlinkSync(temporary); } catch { /* Never touch another attempt's file. */ } }
     }
   }
 
-  addSuggestion(movie: Movie, suggestedByJid: string, suggestedByName: string): void {
+  addSuggestion(movie: Movie, suggestedByJid: string, suggestedByName: string, aliases: string[] = []): void {
     if (this.state.locked) throw new Error('Suggestions are locked until the next cycle');
-    const suggestions = this.state.suggestions.filter(([key]) => key !== suggestedByJid);
+    const suggestions = this.state.suggestions.filter(([key]) => key !== suggestedByJid && !aliases.includes(key));
     suggestions.push([suggestedByJid, { movie, suggestedBy: suggestedByName, suggestedByJid, timestamp: new Date() }]);
     this.commit({ ...this.state, suggestions, pollSent: false });
   }
@@ -146,7 +151,7 @@ export class SuggestionStore {
     if (this.requiresPollRecovery()) return;
     this.commit({ ...this.state, cycleStart,
       suggestions: this.state.pollSent ? [] : this.state.suggestions,
-      pollSent: false, locked: false, reminderSentForDeadline: null,
+      pollSent: false, locked: false,
     });
   }
 
@@ -161,7 +166,7 @@ export class SuggestionStore {
   cancelPoll(): void { this.commit({ ...this.state, locked: false, pollPending: false }); }
   lock(): void { this.commit({ ...this.state, locked: true }); }
   wasPollSent(): boolean { return this.state.pollSent; }
-  markPollSent(): void { this.commit({ ...this.state, pollSent: true, pollPending: false }); }
+  markPollSent(): void { this.commit({ ...this.state, pollSent: true, pollPending: false, locked: true }); }
   unlock(): void { if (this.requiresPollRecovery()) throw new StorageError('Poll outcome uncertain; operator reconciliation required'); this.commit({ ...this.state, locked: false }); }
   reset(): void { if (this.requiresPollRecovery()) throw new StorageError('Poll outcome uncertain; operator reconciliation required'); this.commit({ ...emptyState(), cycleStart: this.getCycleStart() }); }
 }

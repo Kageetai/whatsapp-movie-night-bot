@@ -1,12 +1,19 @@
 import { CommandResponse } from '../types';
 import { getScheduler } from '../services/scheduler';
 import { getTMDB } from '../services/tmdb';
-import { store, StorageError } from '../store';
+import { store, StorageError, PersistenceUncertainError } from '../store';
+
+function lockedResponse(): CommandResponse {
+  return { text: store.requiresPollRecovery()
+    ? 'Poll delivery is uncertain. Suggestions are retained and locked pending operator reconciliation.'
+    : 'Suggestions are currently locked. They will reopen Saturday at midnight.' };
+}
 
 export async function suggestCommand(
   args: string,
   senderJid: string,
-  senderName: string
+  senderName: string,
+  senderAliases: string[] = []
 ): Promise<CommandResponse> {
   const movieTitle = args.trim();
 
@@ -18,11 +25,7 @@ export async function suggestCommand(
 
   try {
     await getScheduler().reconcileCycle();
-  if (store.isLocked()) {
-    return {
-      text: 'Suggestions are currently locked. They will reopen Saturday at midnight.',
-    };
-  }
+    if (store.isLocked()) return lockedResponse();
 
     const tmdb = getTMDB();
     const movie = await tmdb.searchMovie(movieTitle);
@@ -34,8 +37,8 @@ export async function suggestCommand(
     }
 
     await getScheduler().reconcileCycle();
-    const existingSuggestion = store.getSuggestion(senderJid);
-    store.addSuggestion(movie, senderJid, senderName);
+    const existingSuggestion = [senderJid, ...senderAliases].map(jid => store.getSuggestion(jid)).find(Boolean);
+    store.addSuggestion(movie, senderJid, senderName, senderAliases);
 
     let response = `*${movie.title}* (${movie.year}) ⭐ ${movie.rating}
 ${movie.overview}
@@ -55,14 +58,15 @@ ${movie.overview}
       imageUrl: movie.posterUrl || undefined,
     };
   } catch (error) {
+    if (error instanceof PersistenceUncertainError) {
+      return { text: 'Your suggestion may have been saved, but storage durability is uncertain. Operator recovery is required.' };
+    }
     if (error instanceof StorageError) {
       console.error('Suggestion storage failed');
       return { text: 'Your suggestion could not be saved. Storage needs attention; please try again later.' };
     }
     if (error instanceof Error && error.message.includes('locked')) {
-      return {
-        text: 'Suggestions are currently locked. They will reopen Saturday at midnight.',
-      };
+      return lockedResponse();
     }
     console.error('Suggest command error:', error);
     return {

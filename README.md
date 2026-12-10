@@ -233,11 +233,14 @@ conservative safety marker, not the full multi-step recovery record from Task 4.
 Schema 2 stores `cycleStart`, the most recent Saturday's date in the configured
 timezone. Startup loads once and reconciles before starting cron or WhatsApp.
 Minute checks, Saturday midnight, manual polls and suggestion writes reconcile
-again. Dated delivered cycles reset; unsent suggestions carry forward unlocked.
+again. Dated delivered cycles reset; known unsent suggestions carry forward unlocked.
 In-flight sends defer rollover, and uncertain sends retain their locked snapshot.
-DST and the server's own timezone do not change the calendar cycle.
+DST and the server's own timezone do not change the calendar cycle. A deadline
+in a nonexistent local hour is skipped that week; a repeated hour uses its first
+occurrence. Deadline-specific reminder markers survive cycle migration/rollover.
 
-An old undated `pollSent: true` stops startup for operator reconciliation. With
+An old undated `pollSent: true` stops startup for operator reconciliation. Legacy
+locked state without a delivery/intent outcome stays locked as an ambiguous send. With
 the service stopped, privately back up the state, verify which poll was sent,
 and set `cycleStart` to that cycle's Saturday date (`YYYY-MM-DD`). If its delivery
 cannot be established, retain the suggestions, set `pollSent: false`,
@@ -275,6 +278,11 @@ replacement. Verify backup checksums. Deploy source without persistent state or
 macOS node_modules. Start one instance and verify readiness, public HTTP 200,
 monitoring, and a real `/status` reply. A rollback must account for the newer
 schema and uncertain-send markers; do not let old code overwrite newer state.
+
+Incoming commands flushed during offline catch-up wait on their current socket
+until messaging readiness. Closure discards that socket's queue. Verified PN/LID
+alternate identities supplied by Baileys replace the same person's suggestion
+atomically, preserving one suggestion across addressing modes.
 
 ## License
 

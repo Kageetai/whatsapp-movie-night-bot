@@ -2,6 +2,7 @@ import makeWASocket, {
   DisconnectReason,
   useMultiFileAuthState,
   WASocket,
+  WAMessage,
   makeCacheableSignalKeyStore,
   jidNormalizedUser,
   fetchLatestWaWebVersion,
@@ -163,6 +164,7 @@ async function connectSocket(config: Config, onConnected?: () => Promise<void>):
   });
   sock = socket;
   let closeHandled = false;
+  const pendingMessages: WAMessage[] = [];
   let socketOpen = false;
   let pendingNotificationsReceived = false;
 
@@ -179,6 +181,7 @@ async function connectSocket(config: Config, onConnected?: () => Promise<void>):
 
     if (connection === 'close') {
       closeHandled = true;
+      pendingMessages.length = 0;
       connected = false;
       const statusCode = (lastDisconnect?.error as Boom)?.output?.statusCode;
       lastDisconnectCode = statusCode ?? null;
@@ -249,6 +252,8 @@ async function connectSocket(config: Config, onConnected?: () => Promise<void>):
         );
       }
 
+      await processMessages(pendingMessages.splice(0));
+
       if (onConnected) {
         try {
           await onConnected();
@@ -260,8 +265,12 @@ async function connectSocket(config: Config, onConnected?: () => Promise<void>):
   });
 
   socket.ev.on('messages.upsert', async (m) => {
-    if (socket !== sock || closeHandled || !connected) return;
-    for (const msg of m.messages) {
+    await processMessages(m.messages);
+  });
+
+  async function processMessages(messages: WAMessage[]): Promise<void> {
+    for (const msg of messages) {
+      if (socket !== sock || closeHandled) return;
       if (!msg.message) continue;
 
       const messageContent =
@@ -291,13 +300,23 @@ async function connectSocket(config: Config, onConnected?: () => Promise<void>):
         continue;
       }
 
-      const senderJid = msg.key.participant || msg.key.remoteJid || '';
+      if (!connected) {
+        if (messageContent.trim().startsWith('/')) pendingMessages.push(msg);
+        continue;
+      }
+
+      const primary = jidNormalizedUser(msg.key.participant || msg.key.remoteJid || '');
+      const alternate = msg.key.participantAlt && jidNormalizedUser(msg.key.participantAlt);
+      const identities = [primary];
+      if (alternate && /@(s\.whatsapp\.net|lid)$/.test(alternate) && alternate !== primary) identities.push(alternate);
+      const senderJid = identities.find(jid => jid.endsWith('@s.whatsapp.net')) ?? primary;
+      const senderAliases = identities.filter(jid => jid !== senderJid);
       const senderName = msg.pushName || 'Unknown';
 
       console.log(`[${senderName}]: ${messageContent}`);
 
       try {
-        const response = await handleMessage(messageContent, senderJid, senderName);
+        const response = await handleMessage(messageContent, senderJid, senderName, senderAliases);
 
         if (response) {
           if (response.imageUrl) {
@@ -310,7 +329,7 @@ async function connectSocket(config: Config, onConnected?: () => Promise<void>):
         console.error('Error handling message:', error);
       }
     }
-  });
+  }
 
   return socket;
 }

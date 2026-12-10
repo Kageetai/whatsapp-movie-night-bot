@@ -63,7 +63,7 @@ test('successful poll persists permission for weekly reset across process restar
   assert.equal(h.store.wasPollSent(), false);
 });
 
-test('old persisted suggestions without delivery metadata are preserved', (t) => {
+test('old locked suggestions without delivery metadata require reconciliation', (t) => {
   const h = setup(t);
   const data = JSON.parse(fs.readFileSync(h.file, 'utf8'));
   delete data.pollSent;
@@ -72,7 +72,8 @@ test('old persisted suggestions without delivery metadata are preserved', (t) =>
   h.store.load();
   h.scheduler.reset();
   assert.equal(h.store.getSuggestionCount(), 1);
-  assert.equal(h.store.isLocked(), false);
+  assert.equal(h.store.isLocked(), true);
+  assert.equal(h.store.requiresPollRecovery(), true);
 });
 
 test('reset cannot clear or unlock an in-flight poll; parallel sends are rejected', async (t) => {

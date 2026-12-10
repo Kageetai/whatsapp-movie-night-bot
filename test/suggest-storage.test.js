@@ -26,3 +26,25 @@ test('failed persistence reports unsaved suggestion separately from TMDB failure
   assert.doesNotMatch(result.text, /Added|searching/i);
   assert.equal(store.getSuggestionCount(), 0);
 });
+
+test('post-rename sync failure reports uncertain durability rather than definite loss', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'suggest-uncertain-'));
+  const store = new SuggestionStore(path.join(dir, 'suggestions.json'));
+  const original = Module._load;
+  const modulePath = require.resolve('../dist/commands/suggest.js');
+  Module._load = function(request, parent, isMain) {
+    if (request === '../store') return { ...require('../dist/store.js'), store };
+    if (request === '../services/scheduler') return { getScheduler: () => ({ async reconcileCycle() {} }) };
+    if (request === '../services/tmdb') return { getTMDB: () => ({ async searchMovie() { return { id: 1, title: 'Arrival', year: 2016, rating: 8 }; } }) };
+    return original.call(this, request, parent, isMain);
+  };
+  t.after(() => { Module._load = original; delete require.cache[modulePath]; fs.rmSync(dir, { recursive: true, force: true }); });
+  t.mock.method(console, 'error', () => {});
+  const sync = fs.fsyncSync; let calls = 0;
+  t.mock.method(fs, 'fsyncSync', (...args) => { if (++calls === 2) throw new Error('directory sync failure'); return sync(...args); });
+  delete require.cache[modulePath]; const { suggestCommand } = require(modulePath);
+  const result = await suggestCommand('Arrival', 'user', 'Gummy');
+  assert.match(result.text, /may have been saved|uncertain/i);
+  assert.doesNotMatch(result.text, /could not be saved/i);
+  assert.equal(store.getSuggestionCount(), 1);
+});

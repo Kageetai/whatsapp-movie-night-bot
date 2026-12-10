@@ -36,6 +36,7 @@ test('bot handles slash commands sent from its own WhatsApp account', async (t) 
             async saveCreds() {},
           };
         },
+        jidNormalizedUser: jid => jid.replace(/:\d+@/, '@'),
         makeCacheableSignalKeyStore(keys) {
           return keys;
         },

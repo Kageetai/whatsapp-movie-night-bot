@@ -60,6 +60,7 @@ process.stdin.on('end', () => {
             async saveCreds() {},
           };
         },
+        jidNormalizedUser: jid => jid.replace(/:\d+@/, '@'),
         makeCacheableSignalKeyStore(keys) {
           return keys;
         },

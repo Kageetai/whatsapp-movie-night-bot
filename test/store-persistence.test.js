@@ -90,3 +90,19 @@ test('failed writes clean only their own temporary file; committed files are pri
   assert.throws(() => store.lock());
   assert.deepEqual(fs.readdirSync(dir).sort(), ['.orphan.tmp', 'suggestions.json']);
 });
+
+test('exclusive-create collision never deletes the pre-existing temporary file', (t) => {
+  const { dir, store } = setup(t);
+  t.mock.method(require('node:crypto'), 'randomUUID', () => 'collision');
+  const orphan = path.join(dir, '.suggestions.json.collision.tmp');
+  fs.writeFileSync(orphan, 'operator recovery evidence');
+  assert.throws(() => store.lock());
+  assert.equal(fs.readFileSync(orphan, 'utf8'), 'operator recovery evidence');
+});
+test('unlocked delivered state is rejected; marking delivery locks the store', (t) => {
+  const { file, store } = setup(t); store.markPollSent();
+  assert.equal(store.isLocked(), true);
+  const data = JSON.parse(fs.readFileSync(file, 'utf8')); data.locked = false;
+  fs.writeFileSync(file, JSON.stringify(data));
+  assert.throws(() => new SuggestionStore(file).load());
+});

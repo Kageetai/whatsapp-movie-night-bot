@@ -43,6 +43,7 @@ test('initBot suppresses Signal session dumps without hiding other logs', async 
             async saveCreds() {},
           };
         },
+        jidNormalizedUser: jid => jid.replace(/:\d+@/, '@'),
         makeCacheableSignalKeyStore(keys) {
           return keys;
         },

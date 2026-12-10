@@ -118,3 +118,46 @@ test('reminder outcome persistence failure suppresses duplicate attempts after r
   await restarted.checkReminder(now);
   assert.equal(duplicates, 0);
 });
+
+test('legacy reminder marker survives cycle adoption and suppresses duplicate after restart', async (t) => {
+  const h = setup(t);
+  h.store.markReminderSentFor(new Date('2026-12-11T15:00:00Z'));
+  const data = JSON.parse(fs.readFileSync(h.file, 'utf8'));
+  delete data.schemaVersion; delete data.cycleStart;
+  fs.writeFileSync(h.file, JSON.stringify(data)); h.store.load();
+  let duplicates = 0;
+  h.scheduler.onReminderTime(async () => { duplicates++; });
+  await h.scheduler.checkReminder(new Date('2026-12-10T16:00:00Z'));
+  assert.equal(duplicates, 0);
+});
+
+test('Saturday cycle rollover preserves marker for a later Saturday deadline', async (t) => {
+  const h = setup(t); h.store.rolloverCycle('2026-12-05');
+  const deadline = new Date('2026-12-12T15:00:00Z'); h.store.markReminderSentFor(deadline);
+  const scheduler = new Scheduler({ ...config, deadlineDay: 6 }, h.store); let duplicates = 0;
+  scheduler.onReminderTime(async () => { duplicates++; });
+  await scheduler.checkReminder(new Date('2026-12-12T00:00:00Z'));
+  assert.equal(duplicates, 0);
+});
+
+test('locked legacy poll without an outcome retains ambiguous-send evidence', async (t) => {
+  const h = setup(t); h.store.addSuggestion(movie, 'user', 'Gummy');
+  const data = JSON.parse(fs.readFileSync(h.file, 'utf8'));
+  delete data.schemaVersion; delete data.cycleStart; delete data.pollPending;
+  data.locked = true; data.pollSent = false;
+  fs.writeFileSync(h.file, JSON.stringify(data)); h.store.load();
+  await h.scheduler.reconcileCycle(new Date('2026-12-14T12:00:00Z'));
+  assert.equal(h.store.isLocked(), true); assert.equal(h.store.requiresPollRecovery(), true);
+  assert.equal(h.store.getCycleStart(), null);
+  let duplicates = 0; h.scheduler.onPollTime(async () => { duplicates++; });
+  await assert.rejects(h.scheduler.triggerPoll(), /uncertain|reconciliation/);
+  assert.equal(duplicates, 0);
+});
+
+test('DST gap skips nonexistent Sunday 02:00; repeated hour uses the first instant', () => {
+  const scheduler = new Scheduler({ ...config, deadlineDay: 0, deadlineHour: 2 });
+  for (const [now, expected] of [
+    ['2026-03-28T12:00:00Z', '2026-04-05T00:00:00.000Z'],
+    ['2026-10-24T12:00:00Z', '2026-10-25T00:00:00.000Z'],
+  ]) assert.equal(scheduler.getNextDeadline(new Date(now)).toISOString(), expected);
+});
