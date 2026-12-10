@@ -59,25 +59,42 @@ function sendEmail(message: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const sendmail = spawn(sendmailPath, ['-t', '-oi']);
     let stderr = '';
+    let settled = false;
+    let failure: Error | undefined;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = setTimeout(() => terminate(new Error('sendmail timed out')), 15000);
+
+    function finish(error?: Error): void {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      clearTimeout(killTimer);
+      if (error) reject(error);
+      else resolve();
+    }
+
+    function terminate(error: Error): void {
+      if (settled || failure) return;
+      failure = error;
+      killTimer = setTimeout(() => {
+        sendmail.kill('SIGKILL');
+        finish(error);
+      }, 1000);
+      sendmail.kill('SIGTERM');
+      sendmail.stdin.destroy();
+    }
 
     sendmail.stderr.setEncoding('utf8');
     sendmail.stderr.on('data', (chunk: string) => {
-      stderr += chunk;
+      stderr = (stderr + chunk).slice(0, 4096);
     });
-
-    sendmail.on('error', reject);
+    sendmail.on('error', (error) => finish(error));
+    sendmail.stdin.on('error', (error) => terminate(error));
     sendmail.on('close', (code) => {
-      if (code === 0) {
-        resolve();
-      } else {
-        reject(
-          new Error(
-            `sendmail exited with code ${code}${stderr ? `: ${stderr.trim()}` : ''}`
-          )
-        );
-      }
+      finish(failure ?? (code === 0 ? undefined : new Error(
+        `sendmail exited with code ${code}${stderr ? `: ${stderr.trim()}` : ''}`
+      )));
     });
-
     sendmail.stdin.end(message);
   });
 }

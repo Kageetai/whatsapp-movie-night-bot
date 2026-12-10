@@ -74,3 +74,32 @@ test('auth storage uses du allocation, deduplicates warnings, retries email, and
   await checkAuthStorage();
   assert.equal(warnings.length, 4, 'logical file size must not trigger a disk usage warning');
 });
+
+test('du timeout is bounded and clears guard for a later successful check', async (t) => {
+  const originalLoad = Module._load;
+  const modulePath = require.resolve('../dist/services/auth-storage.js');
+  let calls = 0;
+  const emails = [];
+  const fakeExec = () => {};
+  fakeExec[require('node:util').promisify.custom] = async (_file, _args, options) => {
+    calls++;
+    assert.ok(options.timeout > 0 && options.timeout <= 30000);
+    assert.ok(options.maxBuffer <= 64 * 1024);
+    if (calls === 1) throw new Error('du timeout');
+    return { stdout: '12288\tauth_info\n' };
+  };
+  Module._load = function(request, parent, isMain) {
+    if (request === 'node:child_process') return { execFile: fakeExec };
+    if (request === 'node:fs/promises') return { async stat() { return {}; } };
+    if (request === './alerts') return { async sendAuthStorageWarningEmail(...args) { emails.push(args); } };
+    return originalLoad.call(this, request, parent, isMain);
+  };
+  delete require.cache[modulePath];
+  const { checkAuthStorage } = require(modulePath);
+  t.after(() => { Module._load = originalLoad; delete require.cache[modulePath]; });
+  t.mock.method(console, 'error', () => {}); t.mock.method(console, 'warn', () => {});
+  await checkAuthStorage('owner@example.com');
+  await checkAuthStorage('owner@example.com');
+  assert.equal(calls, 2);
+  assert.deepEqual(emails, [['owner@example.com', 12582912]]);
+});

@@ -19,7 +19,7 @@ export async function checkAuthStorage(recipient?: string): Promise<void> {
       warned = false;
       return;
     }
-    const { stdout } = await runFile('du', ['-sk', './auth_info']);
+    const { stdout } = await runFile('du', ['-sk', './auth_info'], { timeout: 30000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024, encoding: 'utf8' });
     const match = /^(\d+)\s/.exec(stdout);
     if (!match) throw new Error('Unexpected du output');
     const bytes = Number(match[1]) * 1024;

@@ -237,3 +237,9 @@ only after inspecting the file. Do not infer the week from modification time.
 For uncertain sends, inspect the group and persisted state while stopped, then
 record the verified outcome or explicitly cancel intent before retrying. Keep
 that backup; old code cannot safely interpret newer intent fields.
+
+External operations are bounded: TMDB search and details each have a 10-second
+request/cancellation deadline; sendmail gets 15 seconds, then SIGTERM and at most
+one second before SIGKILL; auth disk measurements use `du -sk` with 30 seconds and
+64 KiB output. Mail stderr is capped at 4 KiB. Failed alert attempts release their
+guards for later checks. TMDB errors log status/code without request credentials.
