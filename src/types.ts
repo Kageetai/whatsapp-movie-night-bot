@@ -16,12 +16,8 @@ export interface Suggestion {
   timestamp: Date;
 }
 
-export interface PendingSuggestion {
-  movie: Movie;
-  userJid: string;
-  userName: string;
-  expiresAt: Date;
-}
+// A rejection before any WhatsApp send is safe to retry.
+export class PreSendError extends Error {}
 
 export interface Config {
   tmdbApiKey: string;

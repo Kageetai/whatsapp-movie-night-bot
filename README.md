@@ -198,3 +198,23 @@ required. Back it up with the service stopped before upgrading. Install with
 `npm ci` on Linux, never copy macOS dependencies. Linux Node 22.23.5 installation,
 WASM loading, session reuse, and live catch-up remain release gates. Never connect
 a copied production session alongside the running bot.
+
+### Suggestion storage and uncertain sends
+
+Suggestion mutations validate and serialize a candidate, write a private exclusive
+temporary file beside `data/suggestions.json`, fsync it, then rename it atomically.
+Memory changes at rename. Directory fsync completes durability; failure after
+rename makes the store read-only until recovery. Earlier failures leave memory
+and the committed file unchanged. Orphan temporary files are ignored.
+
+Malformed or unreadable existing state stops startup; preserve it for recovery.
+Legacy movie metadata omitted by older files defaults to empty overview and null
+links. Other invalid types and dates are rejected. No automatic corrupt-file reset.
+
+Poll and reminder intent is saved before sending. A send failure without proof
+that no message was attempted, a crash mid-send, or failure saving the outcome
+requires operator reconciliation. Poll suggestions stay locked and survive reset;
+an uncertain reminder is suppressed for its deadline. Known pre-send disconnection
+can retry. Success means the Baileys promise completed, not recipient delivery.
+Automatic late polls remain disabled pending a timing/recovery policy. This is a
+conservative safety marker, not the full multi-step recovery record from Task 4.

@@ -12,7 +12,7 @@ import * as qrcode from 'qrcode-terminal';
 import pino from 'pino';
 import { handleMessage } from './commands';
 import { createPollData } from './services/poll';
-import { Config } from './types';
+import { Config, PreSendError } from './types';
 import { store } from './store';
 import { sendDeviceRemovedEmail, sendConnectionOfflineEmail } from './services/alerts';
 import { suppressSignalSessionLogs } from './services/logging';
@@ -290,7 +290,7 @@ async function connectSocket(config: Config, onConnected?: () => Promise<void>):
 
 export async function sendMessage(jid: string, text: string): Promise<void> {
   if (!sock || !connected) {
-    throw new Error('WhatsApp not connected');
+    throw new PreSendError('WhatsApp not connected');
   }
 
   await sock.sendMessage(jid, { text });
@@ -302,7 +302,7 @@ export async function sendImageWithCaption(
   caption: string
 ): Promise<void> {
   if (!sock || !connected) {
-    throw new Error('WhatsApp not connected');
+    throw new PreSendError('WhatsApp not connected');
   }
 
   try {
@@ -318,7 +318,7 @@ export async function sendImageWithCaption(
 
 export async function sendSuggestionReminder(): Promise<void> {
   if (!groupJid) {
-    throw new Error('No GROUP_JID configured, cannot send suggestion reminder');
+    throw new PreSendError('No GROUP_JID configured, cannot send suggestion reminder');
   }
 
   await sendMessage(
@@ -329,11 +329,11 @@ export async function sendSuggestionReminder(): Promise<void> {
 
 export async function sendPoll(): Promise<void> {
   if (!sock || !connected) {
-    throw new Error('WhatsApp not connected');
+    throw new PreSendError('WhatsApp not connected');
   }
 
   if (!groupJid) {
-    throw new Error('No GROUP_JID configured, cannot send poll');
+    throw new PreSendError('No GROUP_JID configured, cannot send poll');
   }
 
   const pollData = createPollData();

@@ -1,5 +1,6 @@
 import cron, { ScheduledTask } from 'node-cron';
 import { store } from '../store';
+import { PreSendError } from '../types';
 
 export interface SchedulerConfig {
   timezone: string;
@@ -13,6 +14,8 @@ interface ReminderStore {
   getSuggestionCount(): number;
   wasReminderSentFor(deadline: Date): boolean;
   markReminderSentFor(deadline: Date): void;
+  beginReminder(deadline: Date): void;
+  cancelReminder(): void;
 }
 
 export class Scheduler {
@@ -53,8 +56,12 @@ export class Scheduler {
 
     this.reminderInProgress = true;
     try {
+      this.reminderStore.beginReminder(deadline);
       await this.reminderCallback();
       this.reminderStore.markReminderSentFor(deadline);
+    } catch (error) {
+      if (error instanceof PreSendError) this.reminderStore.cancelReminder();
+      throw error;
     } finally {
       this.reminderInProgress = false;
     }
@@ -113,14 +120,15 @@ export class Scheduler {
 
   async triggerPoll(): Promise<void> {
     if (this.pollInProgress) throw new Error('Poll send already in progress');
+    if (store.requiresPollRecovery()) throw new Error('Poll outcome uncertain; operator reconciliation required');
     if (!this.pollCallback || store.wasPollSent()) return;
     this.pollInProgress = true;
-    store.lock();
     try {
+      store.beginPoll();
       await this.pollCallback();
       store.markPollSent();
     } catch (error) {
-      store.unlock();
+      if (error instanceof PreSendError) store.cancelPoll();
       throw error;
     } finally {
       this.pollInProgress = false;
@@ -135,6 +143,10 @@ export class Scheduler {
     if (this.pollInProgress) {
       this.resetPending = true;
       console.warn('Weekly reset deferred: poll send in progress');
+      return;
+    }
+    if (store.requiresPollRecovery()) {
+      console.warn('Weekly reset skipped: poll outcome uncertain; operator reconciliation required');
       return;
     }
     if (store.getSuggestionCount() > 0 && !store.wasPollSent()) {

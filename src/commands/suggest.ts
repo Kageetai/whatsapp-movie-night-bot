@@ -1,6 +1,6 @@
 import { CommandResponse } from '../types';
 import { getTMDB } from '../services/tmdb';
-import { store } from '../store';
+import { store, StorageError } from '../store';
 
 export async function suggestCommand(
   args: string,
@@ -52,6 +52,10 @@ ${movie.overview}
       imageUrl: movie.posterUrl || undefined,
     };
   } catch (error) {
+    if (error instanceof StorageError) {
+      console.error('Suggestion storage failed');
+      return { text: 'Your suggestion could not be saved. Storage needs attention; please try again later.' };
+    }
     if (error instanceof Error && error.message.includes('locked')) {
       return {
         text: 'Suggestions are currently locked. They will reopen Saturday at midnight.',
