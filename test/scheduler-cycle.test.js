@@ -87,3 +87,34 @@ test('Berlin deadlines across DST use configured calendar with server in UTC', a
     ['2026-12-11T15:00:00Z', '2026-12-11T15:00:00.000Z'],
   ]) assert.equal(h.scheduler.getNextDeadline(new Date(now)).toISOString(), expected);
 });
+
+test('uncertain poll keeps its original cycle as reconciliation evidence', async (t) => {
+  const h = setup(t); h.store.rolloverCycle('2026-12-05');
+  h.store.addSuggestion(movie, 'user', 'Gummy'); h.store.beginPoll();
+  await h.scheduler.reconcileCycle(new Date('2026-12-14T12:00:00Z'));
+  assert.equal(h.store.getCycleStart(), '2026-12-05');
+});
+
+test('unknown schemas and invalid cycle dates fail load without touching the file', (t) => {
+  const h = setup(t); h.store.rolloverCycle('2026-12-05');
+  const data = JSON.parse(fs.readFileSync(h.file, 'utf8'));
+  for (const patch of [{ schemaVersion: 999 }, { cycleStart: '2026-12-06' }, { cycleStart: '2026-02-31' }]) {
+    const bytes = JSON.stringify({ ...data, ...patch });
+    fs.writeFileSync(h.file, bytes);
+    assert.throws(() => new SuggestionStore(h.file).load());
+    assert.equal(fs.readFileSync(h.file, 'utf8'), bytes);
+  }
+});
+
+test('reminder outcome persistence failure suppresses duplicate attempts after restart', async (t) => {
+  const h = setup(t); const now = new Date('2026-12-10T16:00:00Z');
+  h.scheduler.onReminderTime(async () => {
+    t.mock.method(fs, 'renameSync', () => { throw new Error('outcome write failed'); });
+  });
+  await assert.rejects(h.scheduler.checkReminder(now), /outcome write failed/);
+  t.mock.restoreAll(); h.store.load();
+  const restarted = new Scheduler(config, h.store); let duplicates = 0;
+  restarted.onReminderTime(async () => { duplicates++; });
+  await restarted.checkReminder(now);
+  assert.equal(duplicates, 0);
+});

@@ -12,7 +12,7 @@ const REMINDER_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 export class Scheduler {
   private config: SchedulerConfig;
-  private reminderStore: SuggestionStore;
+  private suggestionStore: SuggestionStore;
   private pollCallback: (() => Promise<void>) | null = null;
   private reminderCallback: (() => Promise<void>) | null = null;
   private cronJob: ScheduledTask | null = null;
@@ -23,9 +23,9 @@ export class Scheduler {
   private resetPending = false;
   private pendingCycle: string | null = null;
 
-  constructor(config: SchedulerConfig, reminderStore: SuggestionStore = store) {
+  constructor(config: SchedulerConfig, suggestionStore: SuggestionStore = store) {
     this.config = config;
-    this.reminderStore = reminderStore;
+    this.suggestionStore = suggestionStore;
   }
 
   onPollTime(callback: () => Promise<void>): void {
@@ -45,16 +45,16 @@ export class Scheduler {
     if (timeUntilDeadline <= 0 || timeUntilDeadline > REMINDER_WINDOW_MS) {
       return;
     }
-    if (this.reminderStore.getSuggestionCount() > 0) return;
-    if (this.reminderStore.wasReminderSentFor(deadline)) return;
+    if (this.suggestionStore.getSuggestionCount() > 0) return;
+    if (this.suggestionStore.wasReminderSentFor(deadline)) return;
 
     this.reminderInProgress = true;
     try {
-      this.reminderStore.beginReminder(deadline);
+      this.suggestionStore.beginReminder(deadline);
       await this.reminderCallback();
-      this.reminderStore.markReminderSentFor(deadline);
+      this.suggestionStore.markReminderSentFor(deadline);
     } catch (error) {
-      if (error instanceof PreSendError) this.reminderStore.cancelReminder();
+      if (error instanceof PreSendError) this.suggestionStore.cancelReminder();
       throw error;
     } finally {
       this.reminderInProgress = false;
@@ -116,22 +116,22 @@ export class Scheduler {
   async triggerPoll(): Promise<void> {
     if (this.pollInProgress) throw new Error('Poll send already in progress');
     this.reconcileCycleState(new Date());
-    if (this.reminderStore.requiresPollRecovery()) throw new Error('Poll outcome uncertain; operator reconciliation required');
-    if (!this.pollCallback || this.reminderStore.wasPollSent()) return;
+    if (this.suggestionStore.requiresPollRecovery()) throw new Error('Poll outcome uncertain; operator reconciliation required');
+    if (!this.pollCallback || this.suggestionStore.wasPollSent()) return;
     this.pollInProgress = true;
     try {
-      this.reminderStore.beginPoll();
+      this.suggestionStore.beginPoll();
       await this.pollCallback();
-      this.reminderStore.markPollSent();
+      this.suggestionStore.markPollSent();
     } catch (error) {
-      if (error instanceof PreSendError) this.reminderStore.cancelPoll();
+      if (error instanceof PreSendError) this.suggestionStore.cancelPoll();
       throw error;
     } finally {
       this.pollInProgress = false;
       if (this.pendingCycle) {
         const cycle = this.pendingCycle;
         this.pendingCycle = null;
-        this.reminderStore.rolloverCycle(cycle);
+        this.suggestionStore.rolloverCycle(cycle);
       }
       if (this.resetPending) {
         this.resetPending = false;
@@ -146,16 +146,16 @@ export class Scheduler {
       console.warn('Weekly reset deferred: poll send in progress');
       return;
     }
-    if (this.reminderStore.requiresPollRecovery()) {
+    if (this.suggestionStore.requiresPollRecovery()) {
       console.warn('Weekly reset skipped: poll outcome uncertain; operator reconciliation required');
       return;
     }
-    if (this.reminderStore.getSuggestionCount() > 0 && !this.reminderStore.wasPollSent()) {
-      this.reminderStore.unlock();
+    if (this.suggestionStore.getSuggestionCount() > 0 && !this.suggestionStore.wasPollSent()) {
+      this.suggestionStore.unlock();
       console.warn('Weekly reset skipped: unsent suggestions retained for the next poll');
       return;
     }
-    this.reminderStore.reset();
+    this.suggestionStore.reset();
     console.log('Suggestions reset for new week');
   }
 
@@ -174,7 +174,7 @@ export class Scheduler {
     calendar.setUTCDate(calendar.getUTCDate() - (calendar.getUTCDay() + 1) % 7);
     const cycle = calendar.toISOString().slice(0, 10);
     if (this.pollInProgress) { this.pendingCycle = cycle; return; }
-    this.reminderStore.rolloverCycle(cycle);
+    this.suggestionStore.rolloverCycle(cycle);
   }
 
   private localCalendar(now: Date): Date {
@@ -234,10 +234,11 @@ export class Scheduler {
     return parts.join(' ') || 'Less than a minute';
   }
 
-  getDeadlineString(): string {
-    const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-    const dayName = days[this.config.deadlineDay];
-    return `${dayName} ${this.config.deadlineHour}:00 CET`;
+  getDeadlineString(now = new Date()): string {
+    return new Intl.DateTimeFormat('en-GB', {
+      timeZone: this.config.timezone, weekday: 'long', hour: '2-digit', minute: '2-digit',
+      hourCycle: 'h23', timeZoneName: 'short',
+    }).format(this.getNextDeadline(now));
   }
 }
 

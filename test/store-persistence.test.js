@@ -72,3 +72,21 @@ for (const mutate of [s => s.lock(), s => s.unlock(), s => s.markPollSent(), s =
     assert.equal(store.getSuggestionCount(), 1);
   });
 }
+
+test('unreadable existing state is preserved and blocks writes', (t) => {
+  const { file, store } = setup(t);
+  const read = t.mock.method(fs, 'readFileSync', () => { const error = new Error('denied'); error.code = 'EACCES'; throw error; });
+  assert.throws(() => store.load(), /unavailable/);
+  read.mock.restore();
+  const bytes = fs.readFileSync(file, 'utf8');
+  assert.throws(() => store.addSuggestion(movie, 'other', 'Other'), /unavailable/);
+  assert.equal(fs.readFileSync(file, 'utf8'), bytes);
+});
+test('failed writes clean only their own temporary file; committed files are private', (t) => {
+  const { dir, file, store } = setup(t);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  fs.writeFileSync(path.join(dir, '.orphan.tmp'), 'orphan');
+  t.mock.method(fs, 'writeFileSync', () => { throw new Error('write failed'); });
+  assert.throws(() => store.lock());
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['.orphan.tmp', 'suggestions.json']);
+});

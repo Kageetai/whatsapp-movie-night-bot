@@ -1,6 +1,6 @@
 # WhatsApp Movie Night Bot
 
-A WhatsApp bot for weekly Friday movie nights. Collects movie suggestions throughout the week, looks them up via TMDB, and creates a poll at noon on Fridays.
+A WhatsApp bot for weekly Friday movie nights. Collects movie suggestions throughout the week, looks them up via TMDB, and creates a poll at the configured deadline (Friday noon by default).
 
 ## Features
 
@@ -9,12 +9,12 @@ A WhatsApp bot for weekly Friday movie nights. Collects movie suggestions throug
 - **/status** - Check time until the poll
 - **/help** - Show available commands
 - One automatic reminder when no movies have been suggested within 24 hours of the deadline
-- Automatic poll creation every Friday at 12:00 CET
+- Automatic poll creation every Friday at 12:00 Europe/Berlin by default; production config uses 16:00
 - Movie details include title, year, rating, description, poster, and IMDB link
 
 ## Prerequisites
 
-- Node.js 20+
+- Node.js 22.23.5+
 - A TMDB API key (free at [themoviedb.org](https://www.themoviedb.org/settings/api))
 - A WhatsApp account (the bot runs as a linked device)
 
@@ -25,7 +25,7 @@ A WhatsApp bot for weekly Friday movie nights. Collects movie suggestions throug
    ```bash
    git clone <your-repo-url>
    cd whatsapp-movie-night-bot
-   npm install
+   npm ci
    ```
 
 2. **Configure environment variables:**
@@ -68,16 +68,16 @@ A WhatsApp bot for weekly Friday movie nights. Collects movie suggestions throug
 | `/status` | Show deadline and time remaining |
 | `/help` | Show help message |
 
-After suggesting a movie, reply **"yes"** to confirm your selection.
+Suggestions save immediately; a new suggestion replaces your previous selection.
 
 ## How It Works
 
 1. Users suggest movies throughout the week using `/suggest`
-2. The bot searches TMDB and shows the best match
-3. Users confirm their suggestion by replying "yes"
+2. The bot searches TMDB and saves the best match
+3. Users can replace their suggestion with another `/suggest`
 4. If there are still no suggestions within 24 hours of the deadline, the bot sends one reminder
-5. At Friday 12:00 CET, the bot posts a poll with all suggestions
-6. Suggestions reset automatically on Saturday at midnight
+5. At the configured deadline, the bot posts a poll with all suggestions
+6. Delivered suggestions reset Saturday at midnight; unsent or uncertain suggestions survive
 
 ## API Endpoints
 
@@ -97,15 +97,22 @@ Temporary disconnects retry after 2, 4, 8, 16, and 30 seconds, then 1, 2, 4, and
 
 `GET /health` returns HTTP 200 only after WhatsApp connects and finishes offline catch-up, and HTTP 503 during startup, catch-up, disconnection, or logout. Its `whatsapp` object includes `connected`, `disconnectedSince`, `lastDisconnectCode`, and `reconnectAttempts`. Configure an external uptime monitor to alert on sustained 503 responses or an unreachable server; Supervisor's `RUNNING` state alone does not establish WhatsApp connectivity. The endpoint reports messaging readiness, not an end-to-end message delivery test.
 
-Baileys 6.7.24 only requests one offline batch and does not acknowledge top-level status stanzas. The bot continues requesting batches of 100 until catch-up completes, with a 10-second retry when a batch stalls, and acknowledges status stanzas without processing their content. This backports the behavior of upstream fixes [#2926](https://github.com/WhiskeySockets/Baileys/pull/2926) and [#2866](https://github.com/WhiskeySockets/Baileys/pull/2866). Without it, a large offline queue can hold new group messages indefinitely while the socket appears connected. Remove this compatibility code when migrating to a release containing both fixes.
+Baileys handles offline batches and top-level status acknowledgements. Application
+readiness waits for offline completion, rather than only the handshake.
 
 After five minutes continuously offline, the bot logs an error and emails `ALERT_EMAIL_TO` through local `sendmail`. Successful alerts are sent once per outage; failed deliveries retry every minute. A successful connection rearms the alert. Logout retains the immediate re-pairing alert described below. An external monitor is still needed for a stopped process or unreachable host, since the bot cannot email while it is not running.
 
 ### Unsent polls and weekly resets
 
-Poll delivery is recorded in `data/suggestions.json` only after all send operations complete successfully, including both the introduction and poll when suggestions exist. A failed send unlocks submissions and retains suggestions. Saturday's reset preserves any suggestions without a successful delivery record, including legacy files without the new `pollSent` field. They carry over into the next scheduled poll; missed polls are not automatically sent on reconnect. After recovery, an operator can use the existing `/trigger-poll` endpoint to send them sooner.
+Poll delivery is recorded only after all send operations complete. Persisted intent
+prevents blind retries after a crash, partial send, or failed outcome write.
+Known pre-send disconnection retains suggestions and unlocks submissions. An
+uncertain outcome retains a locked snapshot for operator reconciliation. Unsent
+suggestions carry forward; missed polls are not automatically posted on reconnect.
 
-Successful delivery stays recorded across restarts, prevents another send in the same cycle, and allows the normal Saturday reset. Concurrent poll sends are rejected. A reset during a send is deferred until that send finishes, then clears delivered suggestions or preserves unsent ones. A send that fails after WhatsApp accepted it can still have an uncertain outcome; a later retry can duplicate that message. No suggestions are discarded on that assumption.
+Dated successful delivery prevents another send in that cycle and permits reset.
+Concurrent polls are rejected. Weekly rollover during a poll is deferred. See the
+schema migration and uncertainty procedure below before upgrading existing state.
 
 The WhatsApp session is stored in `auth_info/`. On Render's free tier, this directory is ephemeral. You'll need to re-scan the QR code after each deploy.
 
@@ -116,7 +123,8 @@ At startup and hourly, the bot checks allocated disk usage in `auth_info/` using
 File content size counts the bytes inside files; disk usage counts the filesystem blocks allocated to them, plus directory storage. For example, on a filesystem with 4 KiB blocks, a 950-byte file typically occupies 4 KiB. Thousands of small encryption-key files can therefore contain about 1 MiB of data while using about 8 MiB of disk space. Sparse files demonstrate the reverse: their logical size can exceed the blocks actually allocated. The warning measures allocated space, rather than logical size or remaining account quota.
 
 If WhatsApp removes the linked-device session, the bot prints a prominent
-re-pairing warning and sends one email per running process to `ALERT_EMAIL_TO`.
+re-pairing warning and emails `ALERT_EMAIL_TO`, retrying failed attempts each minute
+until local transport accepts one alert per logout episode.
 Email is delivered through the server's local `sendmail` installation and no
 message is sent to the WhatsApp group. Set `ALERT_EMAIL_FROM` only if you need
 to override the default local sender address.
@@ -150,7 +158,7 @@ For persistent sessions, consider:
 
    The warning does not send periodic reminders while usage remains above 10 MiB. Follow up after the first alert; another alert occurs only after usage falls below the threshold and crosses it again, or after a process restart.
 
-4. For selective cleanup, group-specific `sender-key-` filenames can identify keys belonging to other groups or status broadcasts. Only quarantine files positively identified as outside the configured group, with the bot stopped. Keep the configured group's sender keys and sender-key memory, shared `session-` files, pre-keys, account credentials, and app-state files. Do not assume a shared session is unused because its identifier is unfamiliar or its timestamp is old. Move candidates into a private directory outside `auth_info`, record the filenames for rollback, then restart the bot and verify group commands and a poll. Moving files on the same filesystem reduces `auth_info` usage but does not free account disk space until the quarantine is deleted. Keep the backup until verification is complete; restore it with the bot stopped if needed. Never put quarantine directories inside `auth_info`, because they would still count toward the warning.
+4. For selective cleanup, group-specific `sender-key-` filenames can identify keys belonging to other groups or status broadcasts. Only quarantine files positively identified as outside the configured group, with the bot stopped. Keep the configured group's sender keys and sender-key memory, shared `session-` files, pre-keys, account credentials, and app-state files. Do not assume a shared session is unused because its identifier is unfamiliar or its timestamp is old. Move candidates into a private directory outside `auth_info`, record the filenames for rollback, then restart the bot and verify `/status` in the configured group. Moving files on the same filesystem reduces `auth_info` usage but does not free account disk space until the quarantine is deleted. Keep the backup until verification is complete; restore it with the bot stopped if needed. Never put quarantine directories inside `auth_info`, because they would still count toward the warning.
 
 5. If a fresh linked-device session is needed, plan a short outage with access to the account's phone. Stop the bot through its existing process manager, rename `auth_info` to an unused backup name, restart the bot, and scan the new QR code. For example, **only while the bot is stopped**, and after confirming the destination does not exist:
 
@@ -165,23 +173,24 @@ Treat `auth_info` and its backups as credentials: keep them private, out of Git,
 ## Development
 
 ```bash
+npm ci          # Install the locked dependency tree
+npm test        # Build and run all tests
 npm run dev     # Run with ts-node
 npm run build   # Compile TypeScript
 npm start       # Run compiled JS
 npm run lint    # Run ESLint
 ```
 
+CI runs `npm ci`, lint, and the complete test suite for pull requests and direct
+pushes to main/master on Node 22. A local pass does not verify a hosted Actions run.
+
 ## Tech Stack
 
-- **Runtime:** Node.js 20+ with TypeScript
+- **Runtime:** Node.js 22.23.5+ with TypeScript
 - **WhatsApp:** [Baileys](https://github.com/WhiskeySockets/Baileys)
 - **Movie API:** [TMDB](https://www.themoviedb.org/)
 - **Scheduling:** node-cron
 - **Server:** Express (health checks)
-
-## License
-
-MIT
 
 ### Baileys 7 migration
 
@@ -249,3 +258,24 @@ once per minute, with one mail attempt in flight. Success stops that episode's
 retry; a new session cancels pending retries. Without `ALERT_EMAIL_TO`, the bot
 logs the re-pairing warning. Sendmail success means local transport acceptance;
 mailbox delivery still needs verification during an authorized operational check.
+
+
+### Production health and release checks
+
+The existing public health URL is <https://kageetai.net/health>. Only `/health` is
+proxied to the bot; `/status` and `/trigger-poll` keep their private routing.
+`/health` returns only `status`, `whatsapp`, and `timestamp`; it exposes no movie,
+store, group, or account details. The existing UptimeRobot monitor is managed in
+the owner's UptimeRobot account; reuse it and verify it after releases.
+
+Deployment requires separate authorization. Stage a tested release, run `npm ci`
+and checks on Linux Node 22.23.5, stop the one Supervisor instance, verify no child
+remains, and privately back up code plus `.env`, `auth_info/`, and `data/` before
+replacement. Verify backup checksums. Deploy source without persistent state or
+macOS node_modules. Start one instance and verify readiness, public HTTP 200,
+monitoring, and a real `/status` reply. A rollback must account for the newer
+schema and uncertain-send markers; do not let old code overwrite newer state.
+
+## License
+
+MIT

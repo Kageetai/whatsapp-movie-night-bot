@@ -143,10 +143,10 @@ export class SuggestionStore {
     if (this.getCycleStart() === cycleStart) return;
     if (this.getCycleStart() && cycleStart < this.getCycleStart()!) throw new StorageError('Clock moved before stored cycle; operator reconciliation required');
     if (!this.getCycleStart() && this.state.pollSent) throw new StorageError('Undated delivered poll requires operator reconciliation');
-    const uncertain = this.requiresPollRecovery();
+    if (this.requiresPollRecovery()) return;
     this.commit({ ...this.state, cycleStart,
       suggestions: this.state.pollSent ? [] : this.state.suggestions,
-      pollSent: false, locked: uncertain, reminderSentForDeadline: null,
+      pollSent: false, locked: false, reminderSentForDeadline: null,
     });
   }
 
