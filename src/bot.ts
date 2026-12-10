@@ -13,7 +13,6 @@ import pino from 'pino';
 import { handleMessage } from './commands';
 import { createPollData } from './services/poll';
 import { Config, PreSendError } from './types';
-import { store } from './store';
 import { sendDeviceRemovedEmail, sendConnectionOfflineEmail } from './services/alerts';
 import { suppressSignalSessionLogs } from './services/logging';
 
@@ -65,8 +64,6 @@ export async function initBot(
   suppressSignalSessionLogs();
   groupJid = config.groupJid;
 
-  // Load persisted suggestions from storage
-  store.load();
   monitorConnection(config);
   return connectSocket(config, onConnected).catch((error) => {
     console.error('Failed to initialize WhatsApp:', error);

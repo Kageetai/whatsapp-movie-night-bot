@@ -6,6 +6,8 @@ import { Suggestion, Movie } from './types';
 const DATA_FILE = path.join(process.cwd(), 'data', 'suggestions.json');
 
 interface PersistedData {
+  schemaVersion?: number;
+  cycleStart?: string | null;
   suggestions: [string, Suggestion][];
   locked: boolean;
   reminderSentForDeadline: string | null;
@@ -17,7 +19,7 @@ interface PersistedData {
 export class StorageError extends Error {}
 
 function emptyState(): PersistedData {
-  return { suggestions: [], locked: false, reminderSentForDeadline: null, pollSent: false };
+  return { schemaVersion: 2, cycleStart: null, suggestions: [], locked: false, reminderSentForDeadline: null, pollSent: false };
 }
 
 function validate(data: PersistedData): PersistedData {
@@ -25,6 +27,9 @@ function validate(data: PersistedData): PersistedData {
       (data.pollSent !== undefined && typeof data.pollSent !== 'boolean')) {
     throw new StorageError('Invalid suggestion storage');
   }
+  if (data.schemaVersion !== undefined && data.schemaVersion !== 2) throw new StorageError('Unsupported storage schema');
+  const cycleStart = data.cycleStart ?? null;
+  if (cycleStart !== null && (typeof cycleStart !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(cycleStart) || !Number.isFinite(Date.parse(cycleStart)) || new Date(cycleStart).toISOString().slice(0, 10) !== cycleStart || new Date(cycleStart).getUTCDay() !== 6)) throw new StorageError('Invalid cycle start');
   const marker = data.reminderSentForDeadline ?? null;
   if (marker !== null && (typeof marker !== 'string' || !Number.isFinite(Date.parse(marker)))) {
     throw new StorageError('Invalid reminder deadline');
@@ -58,7 +63,7 @@ function validate(data: PersistedData): PersistedData {
       imdbId: movie.imdbId ?? null, imdbUrl: movie.imdbUrl ?? null,
     } }];
   });
-  return { suggestions, locked: data.locked, reminderSentForDeadline: marker, pollSent: data.pollSent ?? false, pollPending: data.pollPending ?? false, reminderPendingForDeadline: reminderPending };
+  return { schemaVersion: 2, cycleStart, suggestions, locked: data.locked, reminderSentForDeadline: marker, pollSent: data.pollSent ?? false, pollPending: data.pollPending ?? false, reminderPendingForDeadline: reminderPending };
 }
 
 export class SuggestionStore {
@@ -133,6 +138,18 @@ export class SuggestionStore {
       .sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime());
   }
 
+  getCycleStart(): string | null { return this.state.cycleStart ?? null; }
+  rolloverCycle(cycleStart: string): void {
+    if (this.getCycleStart() === cycleStart) return;
+    if (this.getCycleStart() && cycleStart < this.getCycleStart()!) throw new StorageError('Clock moved before stored cycle; operator reconciliation required');
+    if (!this.getCycleStart() && this.state.pollSent) throw new StorageError('Undated delivered poll requires operator reconciliation');
+    const uncertain = this.requiresPollRecovery();
+    this.commit({ ...this.state, cycleStart,
+      suggestions: this.state.pollSent ? [] : this.state.suggestions,
+      pollSent: false, locked: uncertain, reminderSentForDeadline: null,
+    });
+  }
+
   getSuggestionCount(): number { return this.state.suggestions.length; }
   isLocked(): boolean { return this.state.locked; }
   wasReminderSentFor(deadline: Date): boolean { return this.state.reminderSentForDeadline === deadline.toISOString() || this.state.reminderPendingForDeadline === deadline.toISOString(); }
@@ -146,7 +163,7 @@ export class SuggestionStore {
   wasPollSent(): boolean { return this.state.pollSent; }
   markPollSent(): void { this.commit({ ...this.state, pollSent: true, pollPending: false }); }
   unlock(): void { if (this.requiresPollRecovery()) throw new StorageError('Poll outcome uncertain; operator reconciliation required'); this.commit({ ...this.state, locked: false }); }
-  reset(): void { if (this.requiresPollRecovery()) throw new StorageError('Poll outcome uncertain; operator reconciliation required'); this.commit(emptyState()); }
+  reset(): void { if (this.requiresPollRecovery()) throw new StorageError('Poll outcome uncertain; operator reconciliation required'); this.commit({ ...emptyState(), cycleStart: this.getCycleStart() }); }
 }
 
 export const store = new SuggestionStore();

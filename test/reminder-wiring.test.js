@@ -13,6 +13,7 @@ test('startup wires reminders and the offline alert recipient to WhatsApp', asyn
   let storageAlertRecipient;
 
   const fakeScheduler = {
+    async reconcileCycle() {},
     onPollTime() {},
     onReminderTime(callback) {
       reminderCallback = callback;
@@ -30,6 +31,7 @@ test('startup wires reminders and the offline alert recipient to WhatsApp', asyn
   };
 
   Module._load = function loadWithFakes(request, parent, isMain) {
+    if (request === './store') return { store: { load() {} } };
     if (request === './bot') {
       return {
         async initBot(config, onConnected) {

@@ -6,6 +6,7 @@ const { Scheduler } = require('../dist/services/scheduler.js');
 
 function createEmptyReminderStore() {
   return {
+    rolloverCycle() {},
     beginReminder() {},
     cancelReminder() {},
     getSuggestionCount() {
@@ -73,6 +74,7 @@ test('does not send a reminder when suggestions already exist', async () => {
 test('sends only one reminder for the same weekly deadline', async () => {
   let sentForDeadline = null;
   const reminderStore = {
+    rolloverCycle() {},
     beginReminder() {},
     cancelReminder() {},
     getSuggestionCount() {

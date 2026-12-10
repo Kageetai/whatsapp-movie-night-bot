@@ -218,3 +218,22 @@ an uncertain reminder is suppressed for its deadline. Known pre-send disconnecti
 can retry. Success means the Baileys promise completed, not recipient delivery.
 Automatic late polls remain disabled pending a timing/recovery policy. This is a
 conservative safety marker, not the full multi-step recovery record from Task 4.
+
+### Weekly cycle migration
+
+Schema 2 stores `cycleStart`, the most recent Saturday's date in the configured
+timezone. Startup loads once and reconciles before starting cron or WhatsApp.
+Minute checks, Saturday midnight, manual polls and suggestion writes reconcile
+again. Dated delivered cycles reset; unsent suggestions carry forward unlocked.
+In-flight sends defer rollover, and uncertain sends retain their locked snapshot.
+DST and the server's own timezone do not change the calendar cycle.
+
+An old undated `pollSent: true` stops startup for operator reconciliation. With
+the service stopped, privately back up the state, verify which poll was sent,
+and set `cycleStart` to that cycle's Saturday date (`YYYY-MM-DD`). If its delivery
+cannot be established, retain the suggestions, set `pollSent: false`,
+`pollPending: true`, and `locked: true` before assigning its known cycle. Restart
+only after inspecting the file. Do not infer the week from modification time.
+For uncertain sends, inspect the group and persisted state while stopped, then
+record the verified outcome or explicitly cancel intent before retrying. Keep
+that backup; old code cannot safely interpret newer intent fields.

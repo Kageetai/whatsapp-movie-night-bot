@@ -1,4 +1,5 @@
 import { CommandResponse } from '../types';
+import { getScheduler } from '../services/scheduler';
 import { getTMDB } from '../services/tmdb';
 import { store, StorageError } from '../store';
 
@@ -7,12 +8,6 @@ export async function suggestCommand(
   senderJid: string,
   senderName: string
 ): Promise<CommandResponse> {
-  if (store.isLocked()) {
-    return {
-      text: 'Suggestions are currently locked. They will reopen Saturday at midnight.',
-    };
-  }
-
   const movieTitle = args.trim();
 
   if (!movieTitle) {
@@ -22,6 +17,13 @@ export async function suggestCommand(
   }
 
   try {
+    await getScheduler().reconcileCycle();
+  if (store.isLocked()) {
+    return {
+      text: 'Suggestions are currently locked. They will reopen Saturday at midnight.',
+    };
+  }
+
     const tmdb = getTMDB();
     const movie = await tmdb.searchMovie(movieTitle);
 
@@ -31,6 +33,7 @@ export async function suggestCommand(
       };
     }
 
+    await getScheduler().reconcileCycle();
     const existingSuggestion = store.getSuggestion(senderJid);
     store.addSuggestion(movie, senderJid, senderName);
 

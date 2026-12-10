@@ -45,7 +45,7 @@ test('scheduler checks reminder eligibility every minute', async (t) => {
     timezone: 'Europe/Berlin',
     deadlineDay: 5,
     deadlineHour: 18,
-  });
+  }, { rolloverCycle() {} });
   let reminderChecks = 0;
   scheduler.checkReminder = async () => {
     reminderChecks += 1;
@@ -67,7 +67,7 @@ test('scheduler stop halts every scheduled job', (t) => {
     timezone: 'Europe/Berlin',
     deadlineDay: 5,
     deadlineHour: 18,
-  });
+  }, { rolloverCycle() {} });
 
   scheduler.start();
   scheduler.stop();

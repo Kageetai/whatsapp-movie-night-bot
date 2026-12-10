@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import { Config } from './types';
+import { store } from './store';
 import { initBot, sendPoll, sendSuggestionReminder } from './bot';
 import { initTMDB } from './services/tmdb';
 import { initScheduler } from './services/scheduler';
@@ -37,6 +38,9 @@ async function main(): Promise<void> {
     deadlineDay: config.deadlineDay,
     deadlineHour: config.deadlineHour,
   });
+
+  store.load();
+  await scheduler.reconcileCycle();
 
   scheduler.onPollTime(async () => {
     console.log('Sending poll...');
