@@ -4,7 +4,7 @@ import makeWASocket, {
   WASocket,
   makeCacheableSignalKeyStore,
   jidNormalizedUser,
-  fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   WAVersion,
 } from '@whiskeysockets/baileys';
 import { Boom } from '@hapi/boom';
@@ -16,7 +16,6 @@ import { Config } from './types';
 import { store } from './store';
 import { sendDeviceRemovedEmail, sendConnectionOfflineEmail } from './services/alerts';
 import { suppressSignalSessionLogs } from './services/logging';
-import { startOfflineCatchUp } from './services/offline-catch-up';
 
 let sock: WASocket | null = null;
 let groupJid: string | null = null;
@@ -99,7 +98,7 @@ async function connectSocket(config: Config, onConnected?: () => Promise<void>):
   const { state, saveCreds } = await useMultiFileAuthState('./auth_info');
   let version: WAVersion | undefined;
   try {
-    const result = await fetchLatestBaileysVersion({ timeout: 10000 });
+    const result = await fetchLatestWaWebVersion({ signal: AbortSignal.timeout(10000) });
     if (!result.isLatest || !Array.isArray(result.version) || result.version.length !== 3 ||
         !result.version.every((part) => Number.isSafeInteger(part) && part >= 0)) {
       throw new Error('Current protocol version unavailable or invalid');
@@ -136,7 +135,6 @@ async function connectSocket(config: Config, onConnected?: () => Promise<void>):
     generateHighQualityLinkPreview: false,
   });
   sock = socket;
-  startOfflineCatchUp(socket);
   let closeHandled = false;
   let socketOpen = false;
   let pendingNotificationsReceived = false;
@@ -235,7 +233,7 @@ async function connectSocket(config: Config, onConnected?: () => Promise<void>):
   });
 
   socket.ev.on('messages.upsert', async (m) => {
-    if (socket !== sock) return;
+    if (socket !== sock || closeHandled || !connected) return;
     for (const msg of m.messages) {
       if (!msg.message) continue;
 

@@ -33,8 +33,8 @@ test('initBot fetches the current protocol with a timeout and skips history sync
             async saveCreds() {},
           };
         },
-        async fetchLatestBaileysVersion(options) {
-          assert.equal(options.timeout, 10000);
+        async fetchLatestWaWebVersion(options) {
+          assert.ok(options.signal instanceof AbortSignal);
           fetchLatestVersionCalls += 1;
           return { version: [2, 3000, 1234567890], isLatest: true };
         },

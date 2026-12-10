@@ -14,6 +14,7 @@ function setup(t, { versionResult, versionError } = {}) {
   const sockets = [];
   const logs = [];
   const emails = [];
+  const commands = [];
   let failSocket = false;
   let failEmail = false;
   let sendFailureAt = null;
@@ -48,11 +49,12 @@ function setup(t, { versionResult, versionError } = {}) {
       jidNormalizedUser: (jid) => jid,
       async useMultiFileAuthState() { return { state: { creds: {}, keys: {} }, saveCreds() {} }; },
       makeCacheableSignalKeyStore: (keys) => keys,
-      async fetchLatestBaileysVersion() {
+      async fetchLatestWaWebVersion() {
         if (versionError) throw versionError;
         return versionResult || { version: [2, 3000, 1234567890], isLatest: true };
       },
     };
+    if (request === './commands') return { async handleMessage(...args) { commands.push(args); return { text: 'reply' }; } };
     if (request === './store') return { store: { load() {} } };
     if (request === './services/poll') return { createPollData: () => ({
       introMessage: 'Movies to vote on',
@@ -75,7 +77,7 @@ function setup(t, { versionResult, versionError } = {}) {
     console.warn = originalWarn;
     delete require.cache[modulePath];
   });
-  return { bot, sockets, logs, emails,
+  return { bot, sockets, logs, emails, commands,
     failNextSocket() { failSocket = true; },
     failNextEmail() { failEmail = true; },
     failSendAt(number) { sendFailureAt = number; },
@@ -249,10 +251,15 @@ test('handshake alone is not healthy until offline catch-up completes', async (t
   assert.equal(h.sockets[0].sent.length, 1);
 });
 
-test('bot wires top-level status acknowledgements on its active socket', async (t) => {
+
+test('commands from a socket still catching up cannot mutate suggestions', async (t) => {
   const h = setup(t);
   await h.bot.initBot(config);
-  h.sockets[0].ws.emit('CB:status', { tag: 'status', attrs: { id: 'status-1' } });
-  await flush();
-  assert.deepEqual(h.sockets[0].acknowledgements, ['status-1']);
+  await h.sockets[0].handlers['connection.update']({ connection: 'open' });
+  await h.sockets[0].handlers['messages.upsert']({ messages: [{
+    key: { remoteJid: config.groupJid, participant: 'user' },
+    message: { conversation: '/help' },
+  }] });
+  assert.equal(h.sockets[0].sent.length, 0);
+  assert.equal(h.commands.length, 0);
 });

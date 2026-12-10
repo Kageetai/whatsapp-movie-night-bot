@@ -182,3 +182,19 @@ npm run lint    # Run ESLint
 ## License
 
 MIT
+
+### Baileys 7 migration
+
+Pinned Baileys 7.2.0 uses libsignal 7.0.1 and baileys-core 0.6.1 (bundled
+WebAssembly). The application keeps its reconnect loop and Baileys' default
+legacy `autoConnect` mode; do not enable a second reconnect owner. Offline batches
+and status acknowledgements now belong to Baileys. Readiness still requires both
+socket open and offline completion. Protocol lookup uses the cancellable WhatsApp
+web-version helper with a 10-second deadline and installed-version fallback.
+
+The CommonJS entry point requires Node 22.23.5 or later for synchronous ESM
+loading. Keep the existing private `auth_info` directory; SQLite migration is not
+required. Back it up with the service stopped before upgrading. Install with
+`npm ci` on Linux, never copy macOS dependencies. Linux Node 22.23.5 installation,
+WASM loading, session reuse, and live catch-up remain release gates. Never connect
+a copied production session alongside the running bot.

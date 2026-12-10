@@ -50,7 +50,7 @@ process.stdin.on('end', () => {
         default() {
           return fakeSocket;
         },
-        async fetchLatestBaileysVersion() {
+        async fetchLatestWaWebVersion() {
           return { version: [2, 3000, 1234567890], isLatest: true };
         },
         DisconnectReason: { loggedOut: 401 },
