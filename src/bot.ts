@@ -20,6 +20,10 @@ let sock: WASocket | null = null;
 let groupJid: string | null = null;
 let reconnectAttempts = 0;
 let deviceRemovedAlertSent = false;
+let loggedOut = false;
+let logoutEpisode = 0;
+let logoutAlertInFlightFor: number | null = null;
+let logoutAlertTimer: ReturnType<typeof setTimeout> | undefined;
 let connected = false;
 let disconnectedSince: number | null = null;
 let lastDisconnectCode: number | null = null;
@@ -57,11 +61,37 @@ function monitorConnection(config: Config): void {
   offlineMonitor.unref();
 }
 
+async function alertLoggedOut(config: Config, episode: number): Promise<void> {
+  if (!loggedOut || episode !== logoutEpisode || deviceRemovedAlertSent ||
+      logoutAlertInFlightFor === episode || !config.alertEmailTo) return;
+  logoutAlertInFlightFor = episode;
+  try {
+    await sendDeviceRemovedEmail(config.alertEmailTo);
+    if (episode === logoutEpisode && loggedOut) deviceRemovedAlertSent = true;
+  } catch (error) {
+    console.error('Failed to send re-pairing email; will retry:', error);
+  } finally {
+    if (logoutAlertInFlightFor === episode) logoutAlertInFlightFor = null;
+    if (episode === logoutEpisode && loggedOut && !deviceRemovedAlertSent && !logoutAlertTimer) {
+      logoutAlertTimer = setTimeout(() => {
+        logoutAlertTimer = undefined;
+        void alertLoggedOut(config, episode);
+      }, 60000);
+      logoutAlertTimer.unref();
+    }
+  }
+}
+
 export async function initBot(
   config: Config,
   onConnected?: () => Promise<void>
 ): Promise<WASocket | null> {
   suppressSignalSessionLogs();
+  loggedOut = false;
+  logoutEpisode++;
+  deviceRemovedAlertSent = false;
+  clearTimeout(logoutAlertTimer);
+  logoutAlertTimer = undefined;
   groupJid = config.groupJid;
 
   monitorConnection(config);
@@ -160,6 +190,8 @@ async function connectSocket(config: Config, onConnected?: () => Promise<void>):
         offlineMonitor = undefined;
         clearTimeout(reconnectTimer);
         reconnectTimer = undefined;
+        loggedOut = true;
+        logoutEpisode++;
       }
 
       console.log(
@@ -170,7 +202,6 @@ async function connectSocket(config: Config, onConnected?: () => Promise<void>):
       );
 
       if (!shouldReconnect && !deviceRemovedAlertSent) {
-        deviceRemovedAlertSent = true;
         console.error(
           [
             '',
@@ -187,12 +218,7 @@ async function connectSocket(config: Config, onConnected?: () => Promise<void>):
             'Email alert not sent: ALERT_EMAIL_TO is not configured.'
           );
         } else {
-          try {
-            await sendDeviceRemovedEmail(config.alertEmailTo);
-            console.log(`Offline alert email sent to ${config.alertEmailTo}`);
-          } catch (error) {
-            console.error('Failed to send offline alert email:', error);
-          }
+          await alertLoggedOut(config, logoutEpisode);
         }
       }
 
@@ -205,6 +231,10 @@ async function connectSocket(config: Config, onConnected?: () => Promise<void>):
       disconnectedSince = null;
       offlineAlertSent = false;
       deviceRemovedAlertSent = false;
+      loggedOut = false;
+      logoutEpisode++;
+      clearTimeout(logoutAlertTimer);
+      logoutAlertTimer = undefined;
       clearInterval(offlineMonitor);
       offlineMonitor = undefined;
       clearTimeout(reconnectTimer);

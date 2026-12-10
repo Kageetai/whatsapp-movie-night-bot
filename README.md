@@ -243,3 +243,9 @@ request/cancellation deadline; sendmail gets 15 seconds, then SIGTERM and at mos
 one second before SIGKILL; auth disk measurements use `du -sk` with 30 seconds and
 64 KiB output. Mail stderr is capped at 4 KiB. Failed alert attempts release their
 guards for later checks. TMDB errors log status/code without request credentials.
+
+Logout (401) stops WhatsApp reconnection and retries a failed re-pairing email
+once per minute, with one mail attempt in flight. Success stops that episode's
+retry; a new session cancels pending retries. Without `ALERT_EMAIL_TO`, the bot
+logs the re-pairing warning. Sendmail success means local transport acceptance;
+mailbox delivery still needs verification during an authorized operational check.

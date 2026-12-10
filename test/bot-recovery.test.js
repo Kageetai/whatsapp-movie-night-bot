@@ -17,6 +17,7 @@ function setup(t, { versionResult, versionError } = {}) {
   const commands = [];
   let failSocket = false;
   let failEmail = false;
+  let logoutAttempts = 0;
   let sendFailureAt = null;
   const modulePath = require.resolve('../dist/bot.js');
   const originalLoad = Module._load;
@@ -61,7 +62,11 @@ function setup(t, { versionResult, versionError } = {}) {
       pollData: { name: 'Movie night', values: ['Arrival (2016)'], selectableCount: 1 },
     }) };
     if (request === './services/alerts') return {
-      async sendDeviceRemovedEmail(recipient) { emails.push({ recipient, kind: 'logout' }); },
+      async sendDeviceRemovedEmail(recipient) {
+        logoutAttempts++;
+        if (failEmail) { failEmail = false; throw new Error('sendmail timed out'); }
+        emails.push({ recipient, kind: 'logout' });
+      },
       async sendConnectionOfflineEmail(recipient, code) {
         if (failEmail) { failEmail = false; throw new Error('sendmail unavailable'); }
         emails.push({ recipient, code, kind: 'offline' });
@@ -78,6 +83,7 @@ function setup(t, { versionResult, versionError } = {}) {
     delete require.cache[modulePath];
   });
   return { bot, sockets, logs, emails, commands,
+    get logoutAttempts() { return logoutAttempts; },
     failNextSocket() { failSocket = true; },
     failNextEmail() { failEmail = true; },
     failSendAt(number) { sendFailureAt = number; },
@@ -262,4 +268,37 @@ test('commands from a socket still catching up cannot mutate suggestions', async
   }] });
   assert.equal(h.sockets[0].sent.length, 0);
   assert.equal(h.commands.length, 0);
+});
+
+test('logout retries failed mail without reconnecting or sending group messages', async (t) => {
+  const h = setup(t); await h.bot.initBot(config);
+  h.failNextEmail();
+  await h.sockets[0].handlers['connection.update'](close(401));
+  await h.sockets[0].handlers['connection.update'](close(401));
+  assert.equal(h.logoutAttempts, 1);
+  assert.equal(h.emails.length, 0);
+  await h.tick(60000);
+  assert.equal(h.logoutAttempts, 2);
+  assert.deepEqual(h.emails, [{ recipient: config.alertEmailTo, kind: 'logout' }]);
+  await h.tick(600000);
+  assert.equal(h.logoutAttempts, 2);
+  assert.equal(h.sockets.length, 1);
+  assert.equal(h.sockets[0].sent.length, 0);
+});
+
+test('new session cancels pending logout retry', async (t) => {
+  const h = setup(t); await h.bot.initBot(config); h.failNextEmail();
+  await h.sockets[0].handlers['connection.update'](close(401));
+  await h.bot.initBot(config);
+  await h.sockets[1].handlers['connection.update']({ connection: 'open', receivedPendingNotifications: true });
+  await h.tick(600000);
+  assert.equal(h.logoutAttempts, 1);
+  assert.equal(h.bot.getConnectionStatus().connected, true);
+});
+
+test('logout without configured recipient starts no retry timer', async (t) => {
+  const h = setup(t); await h.bot.initBot({ ...config, alertEmailTo: '' });
+  await h.sockets[0].handlers['connection.update'](close(401));
+  await h.tick(600000);
+  assert.equal(h.logoutAttempts, 0); assert.equal(h.sockets.length, 1);
 });
