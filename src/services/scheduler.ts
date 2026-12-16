@@ -1,6 +1,6 @@
 import cron, { ScheduledTask } from 'node-cron';
 import { store, SuggestionStore } from '../store';
-import { PreSendError } from '../types';
+import { PreSendError, Suggestion, PollProgress, PollReceipt, PollTriggerResult } from '../types';
 
 export interface SchedulerConfig {
   timezone: string;
@@ -8,16 +8,19 @@ export interface SchedulerConfig {
   deadlineHour: number;
 }
 
+const POLL_GRACE_MS = 2 * 60 * 60 * 1000;
 const REMINDER_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 export class Scheduler {
   private config: SchedulerConfig;
   private suggestionStore: SuggestionStore;
-  private pollCallback: (() => Promise<void>) | null = null;
+  private pollCallback: ((suggestions: Suggestion[], progress: PollProgress) => Promise<PollReceipt>) | null = null;
   private reminderCallback: (() => Promise<void>) | null = null;
   private cronJob: ScheduledTask | null = null;
   private reminderCronJob: ScheduledTask | null = null;
   private resetCronJob: ScheduledTask | null = null;
+  private recoveryCallback: (() => Promise<void>) | null = null;
+  private recoveryAlertInProgress = false;
   private reminderInProgress = false;
   private pollInProgress = false;
   private resetPending = false;
@@ -28,12 +31,25 @@ export class Scheduler {
     this.suggestionStore = suggestionStore;
   }
 
-  onPollTime(callback: () => Promise<void>): void {
+  onPollTime(callback: (suggestions: Suggestion[], progress: PollProgress) => Promise<PollReceipt>): void {
     this.pollCallback = callback;
   }
 
   onReminderTime(callback: () => Promise<void>): void {
     this.reminderCallback = callback;
+  }
+
+  onPollRecoveryNeeded(callback: () => Promise<void>): void { this.recoveryCallback = callback; }
+
+  private async notifyPollRecovery(): Promise<void> {
+    if (!this.recoveryCallback || this.recoveryAlertInProgress || this.suggestionStore.wasPollRecoveryAlertSent()) return;
+    this.recoveryAlertInProgress = true;
+    try {
+      await this.recoveryCallback();
+      this.suggestionStore.markPollRecoveryAlertSent();
+    } catch (error) {
+      console.error('Failed to send poll recovery alert; will retry:', error);
+    } finally { this.recoveryAlertInProgress = false; }
   }
 
   async checkReminder(now = new Date()): Promise<void> {
@@ -71,7 +87,7 @@ export class Scheduler {
       async () => {
         console.log('Poll time triggered by scheduler');
         try {
-          await this.triggerPoll();
+          await this.checkOverduePoll();
         } catch (error) {
           console.error('Failed to send poll; suggestions retained:', error);
         }
@@ -85,7 +101,7 @@ export class Scheduler {
       '* * * * *',
       async () => {
         try {
-          await this.reconcileCycle();
+          await this.checkOverduePoll();
           await this.checkReminder();
         } catch (error) {
           console.error('Failed to send suggestion reminder:', error);
@@ -113,19 +129,33 @@ export class Scheduler {
     );
   }
 
-  async triggerPoll(): Promise<void> {
-    if (this.pollInProgress) throw new Error('Poll send already in progress');
-    this.reconcileCycleState(new Date());
-    if (this.suggestionStore.requiresPollRecovery()) throw new Error('Poll outcome uncertain; operator reconciliation required');
-    if (!this.pollCallback || this.suggestionStore.wasPollSent()) return;
+  async triggerPoll(now = new Date()): Promise<PollTriggerResult> {
+    if (this.pollInProgress) return 'in-progress';
+    if (this.reconcileCycleState(now)) return 'expired';
+    if (this.suggestionStore.requiresPollRecovery()) { await this.notifyPollRecovery(); return 'uncertain'; }
+    if (this.suggestionStore.wasPollSent()) return 'already-sent';
+    if (!this.pollCallback) return 'not-due';
     this.pollInProgress = true;
+    let started = false;
     try {
       this.suggestionStore.beginPoll();
-      await this.pollCallback();
-      this.suggestionStore.markPollSent();
+      started = true;
+      const attempt = this.suggestionStore.getPollAttempt()!;
+      const receipt = await this.pollCallback(attempt.suggestions, (step, id) => this.suggestionStore.recordPollMessage(step, id));
+      this.suggestionStore.completePoll(receipt);
+      return 'sent';
     } catch (error) {
-      if (error instanceof PreSendError) this.suggestionStore.cancelPoll();
-      throw error;
+      if (!started) throw error;
+      const attempt = this.suggestionStore.getPollAttempt();
+      if (error instanceof PreSendError && !attempt?.introMessageId && !attempt?.pollMessageId) {
+        this.suggestionStore.cancelPoll();
+        throw error;
+      }
+      try { this.suggestionStore.markPollUncertain(); }
+      catch { /* The persisted sending intent still blocks retry after a failed outcome write. */ }
+      console.error('Poll outcome uncertain; operator reconciliation required');
+      await this.notifyPollRecovery();
+      return 'uncertain';
     } finally {
       this.pollInProgress = false;
       if (this.pendingCycle) {
@@ -138,6 +168,16 @@ export class Scheduler {
         this.reset();
       }
     }
+  }
+
+  async checkOverduePoll(now = new Date()): Promise<PollTriggerResult> {
+    if (this.pollInProgress) return 'in-progress';
+    if (this.reconcileCycleState(now)) return 'expired';
+    if (this.suggestionStore.requiresPollRecovery()) { await this.notifyPollRecovery(); return 'uncertain'; }
+    if (this.suggestionStore.wasPollSent()) return 'already-sent';
+    const attempt = this.suggestionStore.getPollAttempt();
+    if (!attempt || now.getTime() < Date.parse(attempt.deadline)) return 'not-due';
+    return this.triggerPoll(now);
   }
 
   reset(): void {
@@ -169,12 +209,24 @@ export class Scheduler {
     this.reconcileCycleState(now);
   }
 
-  private reconcileCycleState(now: Date): void {
+  private reconcileCycleState(now: Date): boolean {
     const calendar = this.localCalendar(now);
     calendar.setUTCDate(calendar.getUTCDate() - (calendar.getUTCDay() + 1) % 7);
     const cycle = calendar.toISOString().slice(0, 10);
-    if (this.pollInProgress) { this.pendingCycle = cycle; return; }
+    if (this.pollInProgress) { this.pendingCycle = cycle; return false; }
+    const storedCycle = this.suggestionStore.getCycleStart() ?? cycle;
+    const deadlineCalendar = new Date(`${storedCycle}T00:00:00Z`);
+    deadlineCalendar.setUTCDate(deadlineCalendar.getUTCDate() + (this.config.deadlineDay - 6 + 7) % 7);
+    deadlineCalendar.setUTCHours(this.config.deadlineHour);
+    this.suggestionStore.ensurePollAttempt(this.calendarInstant(deadlineCalendar) ?? this.getNextDeadline(now));
+    const attempt = this.suggestionStore.getPollAttempt();
+    const expired = attempt?.state === 'pending' && now.getTime() >= Date.parse(attempt.deadline) + POLL_GRACE_MS;
+    if (expired) {
+      this.suggestionStore.expirePollAttempt(this.getNextDeadline(now));
+    }
     this.suggestionStore.rolloverCycle(cycle);
+    this.suggestionStore.ensurePollAttempt(this.getNextDeadline(now));
+    return expired;
   }
 
   private localCalendar(now: Date): Date {

@@ -53,7 +53,7 @@ Production observations from December 9, to recheck before deployment:
 - Return HTTP 503 until messaging is ready, including startup, catch-up, disconnection, and logout. A raw socket-open event alone is insufficient.
 - Preserve retry backoff, failed-email retries, and the explicit re-pairing path. Do not auto-delete authentication files or reconnect indefinitely after confirmed logout.
 - Do not log keys, raw authentication state, API credentials, full Axios request objects, or QR codes into shared artifacts.
-- Keep unsent suggestions and uncertain send outcomes through restarts and weekly rollover. Never infer successful delivery from process uptime or socket readiness.
+- Preserve uncertain outcomes through restarts and rollover. Discard definitely unsent rounds only at the owner-approved two-hour cutoff. Never infer successful delivery from process uptime or socket readiness.
 - Use temporary directories, fake transports, and controlled clocks for tests. Do not use production state, send real group messages, or induce outages in automated tests.
 - Test failure before implementation, then focused tests, the complete `npm test` suite, `npm run lint`, and `git diff --check`.
 
@@ -148,7 +148,7 @@ assert.throws(() => new SuggestionStore(corruptFile).load());
 **Interfaces:** Add `Scheduler.reconcileCycle(now?: Date): Promise<void>` and `SuggestionStore.rolloverCycle(cycleStart: string): void`, which commits rollover atomically. The scheduler owns timezone/calendar calculations; the store owns persistence. Share the existing date-conversion logic rather than adding a second competing calculation.
 
 - [x] Write tests with literal calendar fixtures: Friday December 11, 2026 at 16:00 Berlin is `2026-12-11T15:00:00Z`; its next reset is `2026-12-11T23:00:00Z`; a Monday December 14 restart belongs to the new cycle.
-- [x] Test that a successfully delivered old cycle resets/unlocks on restart, while unsent suggestions survive and become available for the new cycle. Repeating reconciliation must be a no-op.
+- [x] Test that a successfully completed old cycle resets/unlocks on restart; with Task 4 enabled, definitely unsent old rounds expire at the approved cutoff. Repeating reconciliation must be a no-op.
 - [x] Test both Berlin DST changes, a server timezone different from the configured timezone, the exact reset boundary, multi-week downtime, and reconciliation while a poll is in flight. Preserve deferred reset behavior.
 - [x] Add legacy migration tests. An undated `pollSent: true` cannot safely identify which week was delivered: preserve its data and flag it for operator reconciliation. Do not guess its week from file modification time or silently discard it. Document any one-time stopped-service reconciliation needed before rollout.
 - [x] Run reconciliation after loading valid state and before accepting mutating commands or starting scheduled work. Move suggestion loading into bootstrap if necessary, and remove the old `store.load()` in `initBot()` so it cannot overwrite freshly reconciled state. Load once, not again during reconnect. Update the startup and bot test fixtures for this ownership change. Also reconcile at scheduled boundaries and before a manual poll trigger. Arrange initialization so startup errors cannot leave an already-running scheduler mutating invalid state.
@@ -158,20 +158,25 @@ assert.throws(() => new SuggestionStore(corruptFile).load());
 
 **Files:** `src/services/scheduler.ts`, `src/bot.ts`, `src/store.ts`, `src/types.ts`, `src/index.ts`, `src/services/alerts.ts`, README, and poll/reconnect/persistence tests.
 
-**Current deliberate limit:** Failed polls retain suggestions until the next scheduled cycle; reconnect only checks reminders. A short Friday outage can therefore cancel that evening's vote even after health recovers.
+**Previous limit, superseded below:** Before Task 4, failed polls retained suggestions until the next scheduled cycle; reconnect only checked reminders. A short Friday outage can therefore cancel that evening's vote even after health recovers.
 
-**Owner decision required before enabling late automatic posts:** Proposed policy is a two-hour grace period after the deadline, eligibility checked at startup, reconnect, and once per minute. Beyond the window, retain suggestions and send one operator email. These values have not been approved. If no decision is available, implement the other tasks and leave this behavior unchanged.
+**Owner policy approved December 16:** Enable automatic recovery for two hours
+following the configured deadline. At the cutoff, discard the definitely unsent
+round and reopen submissions for the next weekly deadline. Do not retain the
+expired round or send a missed-round email. Uncertain/in-flight sends retain the
+previously agreed protection: preserve evidence and require operator reconciliation.
+
 
 **Interfaces and invariants:** Replace a bare boolean-only outcome with the smallest persisted poll-attempt record that can identify its deadline, payload/suggestion snapshot, known message IDs, and state. States must distinguish pending, sending, sent, and uncertain. Any change to `sendPoll()`'s return value must reach the scheduler callback, index wiring, manual trigger route, and their test doubles.
 
-- [ ] Write tests for a missed cron event, known pre-send disconnection, reconnect inside/outside the approved window, restart inside that window, and simultaneous cron/reconnect/manual attempts. One eligible deadline must not start multiple sends.
-- [ ] Persist intent and the suggestion snapshot before the first network send. Distinguish introduction and poll steps so a partial send does not silently become complete. Record returned IDs as soon as possible.
-- [ ] Define what the selected Baileys release proves: a fulfilled send promise, server acknowledgement, and recipient delivery are different facts. Inspect its real event contract; do not equate any arbitrary resolved promise with delivery.
-- [ ] Test a crash after a message was accepted but before its ID/outcome was saved. Recover in-flight attempts as uncertain; retain data and alert the operator. Do not promise exactly-once sending or blindly resend an uncertain attempt.
-- [ ] Retry only failures known to be safe under the approved policy. Timeouts without cancellation guarantees, partial sends, and uncertain persistence require reconciliation, not an automatic retry loop.
-- [ ] Test storage failures after network success and an operator's later retry. Save enough evidence to avoid losing the original attempt when new suggestions are submitted.
-- [ ] Preserve the manual endpoint's existing private routing. Do not expose it publicly or add a new public recovery endpoint. Return an honest result for already-sent, in-progress, or uncertain attempts.
-- [ ] Verify full tests/lint and document the final policy and remaining uncertainty. Commit separately after owner approval of behavior.
+- [x] Write tests for a missed cron event, known pre-send disconnection, reconnect inside/outside the approved window, restart inside that window, and simultaneous cron/reconnect/manual attempts. One eligible deadline must not start multiple sends.
+- [x] Persist intent and the suggestion snapshot before the first network send. Distinguish introduction and poll steps so a partial send does not silently become complete. Record returned IDs as soon as possible.
+- [x] Define what the selected Baileys release proves: a fulfilled send promise, server acknowledgement, and recipient delivery are different facts. Inspect its real event contract; do not equate any arbitrary resolved promise with delivery.
+- [x] Test a crash after a message was accepted but before its ID/outcome was saved. Recover in-flight attempts as uncertain; retain data and alert the operator. Do not promise exactly-once sending or blindly resend an uncertain attempt.
+- [x] Retry only failures known to be safe under the approved policy. Timeouts without cancellation guarantees, partial sends, and uncertain persistence require reconciliation, not an automatic retry loop.
+- [x] Test storage failures after network success and an operator's later retry. Save enough evidence to avoid losing the original attempt when new suggestions are submitted.
+- [x] Preserve the manual endpoint's existing private routing. Do not expose it publicly or add a new public recovery endpoint. Return an honest result for already-sent, in-progress, or uncertain attempts.
+- [x] Verify full tests/lint and document the final policy and remaining uncertainty. Commit separately after owner approval of behavior.
 
 ## Task 5: Bound HTTP requests, mail delivery, and storage measurements
 
@@ -223,7 +228,7 @@ assert.throws(() => new SuggestionStore(corruptFile).load());
 
 - [ ] Each implemented task has a regression test that failed before its fix. The complete suite and lint pass; old failures are identified rather than omitted.
 - [ ] Persistence survives restart and failed writes; invalid old state is preserved for recovery; weekly reconciliation handles downtime and DST.
-- [ ] At most one poll is in flight. Unsent or uncertain attempts cannot be erased by reset. Any automatic late posting follows an explicitly approved policy.
+- [ ] At most one poll is in flight. Uncertain attempts cannot be erased by reset; definitely unsent rounds expire only at the approved cutoff. Automatic late posting follows the approved two-hour policy.
 - [ ] Auth files and backups remain private. `/health` exposes neither `suggestions` nor `locked`; socket-open without catch-up still returns 503.
 - [ ] Review the final implementation against the selected Baileys version and the user-approved scope. Update this plan with actual decisions and deviations.
 - [ ] Before an authorized deployment: stage the exact release, install/test on the server's runtime where appropriate, and identify a rollback release. Do not share production `auth_info` with a concurrent staging connection.
@@ -307,5 +312,35 @@ ran. Linux validation remains open; no production backup was created.
 Deferred minor: `CLAUDE.md` still contains two stale descriptions of protocol
 version selection and suggestion persistence. README documents current behavior.
 
-The full Task 4 record/policy and live release checks remain deliberately open.
+At the end of the December 10 work, the full Task 4 record/policy and live release checks remained open. The December 16 follow-up below supersedes that Task 4 status.
 The implementation branch is retained for review; no merge or push was performed.
+
+
+## Task 4 follow-up: approved policy implemented December 16
+
+The owner approved automatic recovery for two hours and replaced the proposed
+retain-and-email behavior with discard-and-reopen. At the cutoff, definitely
+unsent suggestions are cleared atomically and the next configured weekly deadline
+is persisted. Saturday reconciliation preserves submissions for that next round.
+
+Schema 3 records the poll deadline, snapshot, state and per-step message IDs.
+Known pre-send failures retry; sending/uncertain attempts cannot expire or resend
+automatically. Restart converts sending intent to uncertain. Each fulfilled send
+persists its ID before the next network step. Fulfillment establishes relay
+completion, not server acknowledgement or recipient delivery. Uncertain attempts
+notify the configured operator once; transport failures retry on minute checks.
+Startup/readiness, reconnect, cron and minute checks share the same in-flight guard.
+The private manual endpoint reports distinct outcomes without a new recovery route.
+
+Validation covers missed cron, grace-window recovery and cutoff, restart before
+and after expiry, Saturday rollover, partial-send IDs, crash before IDs persist,
+failed outcome/expiry writes, concurrent triggers, in-flight cutoff protection,
+notification retries/rearming, response wiring and inconsistent persisted state.
+No deployment, real group messages, real operational emails or remote state changes
+were performed for this follow-up. Earlier Linux/SSH/live release gates remain open.
+
+
+Task 4 final local verification: 130 tests pass on Node 26.15.0; TypeScript build,
+ESLint and git diff --check pass. No dependencies changed. The previous temporary
+Node 22 test binary is no longer present, so this follow-up does not claim a fresh
+Node 22 or Linux run. The previously documented operational release gates remain.

@@ -46,6 +46,7 @@ test('scheduler checks reminder eligibility every minute', async (t) => {
     deadlineDay: 5,
     deadlineHour: 18,
   }, { rolloverCycle() {} });
+  scheduler.checkOverduePoll = async () => {};
   let reminderChecks = 0;
   scheduler.checkReminder = async () => {
     reminderChecks += 1;

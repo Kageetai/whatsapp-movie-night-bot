@@ -1,3 +1,4 @@
+import { Suggestion } from '../types';
 import { store } from '../store';
 
 export interface PollData {
@@ -11,8 +12,7 @@ export interface PollMessages {
   pollData: PollData;
 }
 
-export function createPollData(): PollMessages | null {
-  const suggestions = store.getAllSuggestions();
+export function createPollData(suggestions: Suggestion[] = store.getAllSuggestions()): PollMessages | null {
 
   if (suggestions.length === 0) {
     return null;

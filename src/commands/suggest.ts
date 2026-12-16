@@ -43,7 +43,7 @@ export async function suggestCommand(
     let response = `*${movie.title}* (${movie.year}) ⭐ ${movie.rating}
 ${movie.overview}
 
-✅ Added to this week's suggestions!`;
+✅ Added to the next poll!`;
 
     if (existingSuggestion) {
       response += `\n(Replaced: ${existingSuggestion.movie.title})`;

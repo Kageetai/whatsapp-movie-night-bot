@@ -53,6 +53,14 @@ export function sendAuthStorageWarningEmail(recipient: string, bytes: number): P
   ]));
 }
 
+export function sendPollRecoveryEmail(recipient: string): Promise<void> {
+  return sendEmail(buildAlertEmail(recipient, 'Poll delivery needs reconciliation', [
+    'A poll send may have reached WhatsApp, but its outcome could not be confirmed.',
+    'Suggestions and known message IDs are retained. Automatic retries are blocked.',
+    'Inspect the group and persisted attempt before recording an outcome or retrying.',
+  ]));
+}
+
 function sendEmail(message: string): Promise<void> {
   const sendmailPath = process.env.SENDMAIL_PATH || '/usr/sbin/sendmail';
 

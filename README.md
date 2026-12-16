@@ -107,8 +107,9 @@ After five minutes continuously offline, the bot logs an error and emails `ALERT
 Poll delivery is recorded only after all send operations complete. Persisted intent
 prevents blind retries after a crash, partial send, or failed outcome write.
 Known pre-send disconnection retains suggestions and unlocks submissions. An
-uncertain outcome retains a locked snapshot for operator reconciliation. Unsent
-suggestions carry forward; missed polls are not automatically posted on reconnect.
+uncertain outcome retains a locked snapshot for operator reconciliation. Known unsent polls retry automatically within two hours of their deadline. At
+the cutoff, the missed round is discarded and submissions reopen for the next
+configured weekly deadline.
 
 Dated successful delivery prevents another send in that cycle and permits reset.
 Concurrent polls are rejected. Weekly rollover during a poll is deferred. See the
@@ -220,20 +221,29 @@ Malformed or unreadable existing state stops startup; preserve it for recovery.
 Legacy movie metadata omitted by older files defaults to empty overview and null
 links. Other invalid types and dates are rejected. No automatic corrupt-file reset.
 
-Poll and reminder intent is saved before sending. A send failure without proof
+Poll and reminder intent is saved before sending. Each fulfilled poll send saves
+its message ID before the next step. A fulfilled Baileys 7.2.0 send returns a
+locally generated message after relay; this does not prove a server ACK or
+recipient delivery. The pending/sending boundary survives crashes before IDs
+can be saved. A send failure without proof
 that no message was attempted, a crash mid-send, or failure saving the outcome
 requires operator reconciliation. Poll suggestions stay locked and survive reset;
 an uncertain reminder is suppressed for its deadline. Known pre-send disconnection
 can retry. Success means the Baileys promise completed, not recipient delivery.
-Automatic late polls remain disabled pending a timing/recovery policy. This is a
-conservative safety marker, not the full multi-step recovery record from Task 4.
+Automatic recovery runs at startup/readiness, reconnect and once per minute.
+Only known pre-send failures retry. Partial sends, missing message IDs, crashes
+during a send and uncertain persistence require operator reconciliation.
 
 ### Weekly cycle migration
 
-Schema 2 stores `cycleStart`, the most recent Saturday's date in the configured
+Schema 3 keeps `cycleStart` plus a poll attempt with its deadline, suggestion
+snapshot, introduction/poll message IDs and pending/sending/sent/uncertain state.
+Schema 2 and valid legacy files remain readable; the next mutation upgrades them.
+`cycleStart` remains the most recent Saturday's date in the configured
 timezone. Startup loads once and reconciles before starting cron or WhatsApp.
 Minute checks, Saturday midnight, manual polls and suggestion writes reconcile
-again. Dated delivered cycles reset; known unsent suggestions carry forward unlocked.
+again. Dated completed cycles reset. Known unsent rounds expire after two hours; fresh
+submissions belong to the next deadline and survive Saturday rollover.
 In-flight sends defer rollover, and uncertain sends retain their locked snapshot.
 DST and the server's own timezone do not change the calendar cycle. A deadline
 in a nonexistent local hour is skipped that week; a repeated hour uses its first
@@ -287,3 +297,20 @@ atomically, preserving one suggestion across addressing modes.
 ## License
 
 MIT
+
+
+### Approved late-poll policy
+
+For the production Friday 16:00 Berlin deadline, automatic recovery is eligible
+from 16:00 until 18:00 (cutoff excluded). At 18:00, a definitely unsent round is
+cleared atomically and collection opens for the next Friday. No missed-round
+email is sent. The next deadline is persisted, so restarts and Saturday midnight
+do not clear those fresh suggestions or retry the expired round.
+
+An in-flight or uncertain send is protected from expiry. Its snapshot and known
+message IDs remain locked, and `ALERT_EMAIL_TO` receives a recovery notification.
+Failed notification delivery retries on later minute checks. Once accepted by
+sendmail, the alert marker persists; a new round rearms it. Manual poll responses
+distinguish sent/already-sent, expired, in-progress and uncertain. An uncertain
+attempt cannot be forced through the private endpoint; reconcile its stored
+state against the group first. Keep newer state away from older application code.

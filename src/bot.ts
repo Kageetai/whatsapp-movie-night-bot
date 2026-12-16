@@ -13,7 +13,7 @@ import * as qrcode from 'qrcode-terminal';
 import pino from 'pino';
 import { handleMessage } from './commands';
 import { createPollData } from './services/poll';
-import { Config, PreSendError } from './types';
+import { Config, PreSendError, Suggestion, PollProgress, PollReceipt } from './types';
 import { sendDeviceRemovedEmail, sendConnectionOfflineEmail } from './services/alerts';
 import { suppressSignalSessionLogs } from './services/logging';
 
@@ -373,36 +373,26 @@ export async function sendSuggestionReminder(): Promise<void> {
   );
 }
 
-export async function sendPoll(): Promise<void> {
-  if (!sock || !connected) {
-    throw new PreSendError('WhatsApp not connected');
-  }
-
-  if (!groupJid) {
-    throw new PreSendError('No GROUP_JID configured, cannot send poll');
-  }
-
-  const pollData = createPollData();
-
-  if (!pollData) {
-    await sendMessage(
-      groupJid,
-      'No movie suggestions this week! Use /suggest <movie title> to add suggestions for next week.'
-    );
-    return;
-  }
-
-  await sendMessage(groupJid, pollData.introMessage);
-
-  await sock.sendMessage(groupJid, {
-    poll: {
-      name: pollData.pollData.name,
-      values: pollData.pollData.values,
-      selectableCount: pollData.pollData.selectableCount,
-    },
-  });
-
-  console.log('Poll sent to group');
+export async function sendPoll(
+  suggestions?: Suggestion[],
+  progress: PollProgress = () => {}
+): Promise<PollReceipt> {
+  if (!sock || !connected) throw new PreSendError('WhatsApp not connected');
+  if (!groupJid) throw new PreSendError('No GROUP_JID configured, cannot send poll');
+  const socket = sock;
+  const jid = groupJid;
+  const pollData = createPollData(suggestions);
+  const intro = await socket.sendMessage(jid, { text: pollData?.introMessage ??
+    'No movie suggestions this week! Use /suggest <movie title> to add suggestions for next week.' });
+  const introMessageId = intro?.key.id;
+  if (!introMessageId) throw new Error('Poll introduction outcome uncertain: message ID missing');
+  progress('intro', introMessageId);
+  if (!pollData) return { introMessageId };
+  const poll = await socket.sendMessage(jid, { poll: pollData.pollData });
+  const pollMessageId = poll?.key.id;
+  if (!pollMessageId) throw new Error('Poll outcome uncertain: message ID missing');
+  progress('poll', pollMessageId);
+  return { introMessageId, pollMessageId };
 }
 
 export function getSocket(): WASocket | null {

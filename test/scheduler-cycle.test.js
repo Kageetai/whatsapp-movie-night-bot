@@ -39,11 +39,11 @@ test('missed reset clears a delivered dated cycle, no-op reconciliation preserve
   await h.scheduler.reconcileCycle(new Date('2026-12-14T13:00:00Z'));
   assert.equal(fs.readFileSync(h.file, 'utf8'), before);
 });
-test('multi-week downtime retains unsent suggestions and unlocks', async (t) => {
+test('multi-week downtime discards expired unsent suggestions and unlocks', async (t) => {
   const h = setup(t); h.store.rolloverCycle('2026-10-03');
   h.store.addSuggestion(movie, 'user', 'Gummy'); h.store.lock();
   await h.scheduler.reconcileCycle(new Date('2026-12-14T12:00:00Z'));
-  assert.equal(h.store.getSuggestionCount(), 1);
+  assert.equal(h.store.getSuggestionCount(), 0);
   assert.equal(h.store.isLocked(), false);
 });
 test('legacy delivered state requires reconciliation without overwriting bytes', async (t) => {
@@ -70,7 +70,7 @@ test('reconciliation defers while a poll is in flight', async (t) => {
   await new Promise(resolve => setImmediate(resolve));
   await h.scheduler.reconcileCycle(new Date('2027-01-04T12:00:00Z'));
   assert.equal(h.store.getSuggestionCount(), 1);
-  finish(); await sending;
+  finish({ introMessageId: 'intro', pollMessageId: 'poll' }); await sending;
   assert.equal(h.store.getCycleStart(), '2027-01-02');
   assert.equal(h.store.getSuggestionCount(), 0);
 });
@@ -150,7 +150,7 @@ test('locked legacy poll without an outcome retains ambiguous-send evidence', as
   assert.equal(h.store.isLocked(), true); assert.equal(h.store.requiresPollRecovery(), true);
   assert.equal(h.store.getCycleStart(), null);
   let duplicates = 0; h.scheduler.onPollTime(async () => { duplicates++; });
-  await assert.rejects(h.scheduler.triggerPoll(), /uncertain|reconciliation/);
+  assert.equal(await h.scheduler.triggerPoll(), 'uncertain');
   assert.equal(duplicates, 0);
 });
 

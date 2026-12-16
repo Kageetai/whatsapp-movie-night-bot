@@ -7,6 +7,9 @@ test('startup wires reminders and the offline alert recipient to WhatsApp', asyn
   const originalApiKey = process.env.TMDB_API_KEY;
   const originalAlertEmailTo = process.env.ALERT_EMAIL_TO;
   let reminderCallback;
+  let pollCallback;
+  let overdueChecks = 0;
+  let pollArgs;
   let reminderChecks = 0;
   let remindersSent = 0;
   let botConfig;
@@ -14,7 +17,9 @@ test('startup wires reminders and the offline alert recipient to WhatsApp', asyn
 
   const fakeScheduler = {
     async reconcileCycle() {},
-    onPollTime() {},
+    async checkOverduePoll() { overdueChecks++; },
+    onPollRecoveryNeeded() {},
+    onPollTime(callback) { pollCallback = callback; },
     onReminderTime(callback) {
       reminderCallback = callback;
     },
@@ -39,7 +44,7 @@ test('startup wires reminders and the offline alert recipient to WhatsApp', asyn
           await onConnected?.();
           return {};
         },
-        async sendPoll() {},
+        async sendPoll(...args) { pollArgs = args; return { introMessageId: 'intro', pollMessageId: 'poll' }; },
         async sendSuggestionReminder() {
           remindersSent += 1;
         },
@@ -83,6 +88,11 @@ test('startup wires reminders and the offline alert recipient to WhatsApp', asyn
   await new Promise((resolve) => setImmediate(resolve));
   await reminderCallback?.();
 
+  const snapshot = [{ movie: { title: 'Snapshot' } }];
+  const progress = () => {};
+  assert.deepEqual(await pollCallback(snapshot, progress), { introMessageId: 'intro', pollMessageId: 'poll' });
+  assert.deepEqual(pollArgs, [snapshot, progress]);
+  assert.equal(overdueChecks, 1);
   assert.equal(reminderChecks, 1);
   assert.equal(remindersSent, 1);
   assert.equal(botConfig.alertEmailTo, 'owner@example.com');

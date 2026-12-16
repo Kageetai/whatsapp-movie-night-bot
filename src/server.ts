@@ -18,10 +18,10 @@ export function createServer(port: number): express.Application {
   app.get('/trigger-poll', async (_req: Request, res: Response) => {
     try {
       const scheduler = getScheduler();
-      await scheduler.triggerPoll();
-      res.json({
-        status: 'ok',
-        message: 'Poll triggered',
+      const outcome = await scheduler.triggerPoll();
+      res.status(outcome === 'uncertain' || outcome === 'in-progress' ? 409 : 200).json({
+        status: outcome === 'sent' ? 'ok' : outcome,
+        message: outcome === 'sent' ? 'Poll sent' : `Poll ${outcome}`,
       });
     } catch (error) {
       console.error('Poll trigger error:', error);

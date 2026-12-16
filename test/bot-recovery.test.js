@@ -41,6 +41,7 @@ function setup(t, { versionResult, versionError } = {}) {
           async sendMessage(...args) {
             sent.push(args);
             if (sent.length === sendFailureAt) throw new Error('Connection Closed');
+            return { key: { id: `message-${sent.length}` } };
           },
         };
         sockets.push(socket);
@@ -327,4 +328,26 @@ test('closed socket discards queued catch-up commands before a replacement becom
   await handlers['connection.update'](close()); await h.tick(2000);
   await h.sockets[1].handlers['connection.update']({ connection: 'open', receivedPendingNotifications: true });
   assert.equal(h.commands.length, 0);
+});
+
+test('poll records each fulfilled send message ID before attempting the next step', async (t) => {
+  const h = setup(t); await h.bot.initBot(config);
+  await h.sockets[0].handlers['connection.update']({ connection: 'open', receivedPendingNotifications: true });
+  const progress = [];
+  const result = await h.bot.sendPoll(undefined, (step, id) => progress.push([step, id]));
+  assert.deepEqual(progress, [['intro', 'message-1'], ['poll', 'message-2']]);
+  assert.deepEqual(result, { introMessageId: 'message-1', pollMessageId: 'message-2' });
+});
+
+test('failed introduction receipt persistence stops before poll send', async (t) => {
+  const h = setup(t); await h.bot.initBot(config);
+  await h.sockets[0].handlers['connection.update']({ connection: 'open', receivedPendingNotifications: true });
+  await assert.rejects(h.bot.sendPoll(undefined, () => { throw new Error('receipt disk failure'); }), /disk failure/);
+  assert.equal(h.sockets[0].sent.length, 1);
+});
+test('fulfilled send without a message ID is uncertain', async (t) => {
+  const h = setup(t); await h.bot.initBot(config);
+  await h.sockets[0].handlers['connection.update']({ connection: 'open', receivedPendingNotifications: true });
+  h.sockets[0].sendMessage = async () => undefined;
+  await assert.rejects(h.bot.sendPoll(), /uncertain.*ID missing/);
 });

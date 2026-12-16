@@ -1,12 +1,14 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { randomUUID } from 'node:crypto';
-import { Suggestion, Movie } from './types';
+import { Suggestion, Movie, PollAttempt, PollReceipt } from './types';
 
 const DATA_FILE = path.join(process.cwd(), 'data', 'suggestions.json');
 
 interface PersistedData {
   schemaVersion?: number;
+  pollAttempt?: PollAttempt | null;
+  pollRecoveryAlertSent?: boolean;
   cycleStart?: string | null;
   suggestions: [string, Suggestion][];
   locked: boolean;
@@ -20,28 +22,12 @@ export class StorageError extends Error {}
 export class PersistenceUncertainError extends StorageError {}
 
 function emptyState(): PersistedData {
-  return { schemaVersion: 2, cycleStart: null, suggestions: [], locked: false, reminderSentForDeadline: null, pollSent: false };
+  return { schemaVersion: 3, cycleStart: null, suggestions: [], locked: false, reminderSentForDeadline: null, pollSent: false };
 }
 
-function validate(data: PersistedData): PersistedData {
-  if (!data || !Array.isArray(data.suggestions) || typeof data.locked !== 'boolean' ||
-      (data.pollSent !== undefined && typeof data.pollSent !== 'boolean')) {
-    throw new StorageError('Invalid suggestion storage');
-  }
-  if (data.schemaVersion !== undefined && data.schemaVersion !== 2) throw new StorageError('Unsupported storage schema');
-  const cycleStart = data.cycleStart ?? null;
-  if (cycleStart !== null && (typeof cycleStart !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(cycleStart) || !Number.isFinite(Date.parse(cycleStart)) || new Date(cycleStart).toISOString().slice(0, 10) !== cycleStart || new Date(cycleStart).getUTCDay() !== 6)) throw new StorageError('Invalid cycle start');
-  const marker = data.reminderSentForDeadline ?? null;
-  if (marker !== null && (typeof marker !== 'string' || !Number.isFinite(Date.parse(marker)))) {
-    throw new StorageError('Invalid reminder deadline');
-  }
-  if (data.pollSent && !data.locked) throw new StorageError('Delivered poll must remain locked until rollover');
-  if (data.pollPending !== undefined && typeof data.pollPending !== 'boolean') throw new StorageError('Invalid poll intent');
-  const reminderPending = data.reminderPendingForDeadline ?? null;
-  if (reminderPending !== null && (typeof reminderPending !== 'string' || !Number.isFinite(Date.parse(reminderPending)))) throw new StorageError('Invalid reminder intent');
-  if (data.pollPending && (!data.locked || data.pollSent)) throw new StorageError('Inconsistent poll outcome');
+function validateSuggestions(entries: [string, Suggestion][]): [string, Suggestion][] {
   const keys = new Set<string>();
-  const suggestions: [string, Suggestion][] = data.suggestions.map((entry) => {
+  const suggestions: [string, Suggestion][] = entries.map((entry) => {
     if (!Array.isArray(entry) || entry.length !== 2) throw new StorageError('Invalid suggestion entry');
     const [key, suggestion] = entry;
     if (typeof key !== 'string' || !key || keys.has(key) || !suggestion ||
@@ -65,7 +51,44 @@ function validate(data: PersistedData): PersistedData {
       imdbId: movie.imdbId ?? null, imdbUrl: movie.imdbUrl ?? null,
     } }];
   });
-  return { schemaVersion: 2, cycleStart, suggestions, locked: data.locked, reminderSentForDeadline: marker, pollSent: data.pollSent ?? false, pollPending: data.pollPending ?? (data.locked && !data.pollSent), reminderPendingForDeadline: reminderPending };
+  return suggestions;
+}
+
+function validate(data: PersistedData): PersistedData {
+  if (!data || !Array.isArray(data.suggestions) || typeof data.locked !== 'boolean' ||
+      (data.pollSent !== undefined && typeof data.pollSent !== 'boolean')) {
+    throw new StorageError('Invalid suggestion storage');
+  }
+  if (data.schemaVersion !== undefined && data.schemaVersion !== 2 && data.schemaVersion !== 3) throw new StorageError('Unsupported storage schema');
+  const cycleStart = data.cycleStart ?? null;
+  if (cycleStart !== null && (typeof cycleStart !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(cycleStart) || !Number.isFinite(Date.parse(cycleStart)) || new Date(cycleStart).toISOString().slice(0, 10) !== cycleStart || new Date(cycleStart).getUTCDay() !== 6)) throw new StorageError('Invalid cycle start');
+  const marker = data.reminderSentForDeadline ?? null;
+  if (marker !== null && (typeof marker !== 'string' || !Number.isFinite(Date.parse(marker)))) {
+    throw new StorageError('Invalid reminder deadline');
+  }
+  if (data.pollSent && !data.locked) throw new StorageError('Delivered poll must remain locked until rollover');
+  if (data.pollPending !== undefined && typeof data.pollPending !== 'boolean') throw new StorageError('Invalid poll intent');
+  const reminderPending = data.reminderPendingForDeadline ?? null;
+  if (reminderPending !== null && (typeof reminderPending !== 'string' || !Number.isFinite(Date.parse(reminderPending)))) throw new StorageError('Invalid reminder intent');
+  if (data.pollPending && (!data.locked || data.pollSent)) throw new StorageError('Inconsistent poll outcome');
+  const suggestions = validateSuggestions(data.suggestions);
+  if (data.pollAttempt !== undefined && data.pollAttempt !== null &&
+      (typeof data.pollAttempt !== 'object' || Array.isArray(data.pollAttempt))) throw new StorageError('Invalid poll attempt type');
+  let pollAttempt = data.pollAttempt ?? null;
+  if (pollAttempt) {
+    if (!['pending', 'sending', 'sent', 'uncertain'].includes(pollAttempt.state) ||
+        typeof pollAttempt.deadline !== 'string' || !Number.isFinite(Date.parse(pollAttempt.deadline)) ||
+        !Array.isArray(pollAttempt.suggestions) ||
+        [pollAttempt.introMessageId, pollAttempt.pollMessageId].some(id => id !== null && (typeof id !== 'string' || !id)) ||
+        (pollAttempt.state === 'pending' && (pollAttempt.introMessageId || pollAttempt.pollMessageId)) ||
+        (pollAttempt.state === 'sent' && (!pollAttempt.introMessageId || (pollAttempt.suggestions.length > 0 && !pollAttempt.pollMessageId))) ||
+        (pollAttempt.state === 'sent') !== data.pollSent ||
+        (['sending', 'uncertain'].includes(pollAttempt.state) !== !!data.pollPending)) throw new StorageError('Invalid poll attempt');
+    const snapshot = validateSuggestions(pollAttempt.suggestions.map(suggestion => [suggestion?.suggestedByJid, suggestion]));
+    pollAttempt = { ...pollAttempt, suggestions: snapshot.map(([, suggestion]) => suggestion) };
+  }
+  if (data.pollRecoveryAlertSent !== undefined && typeof data.pollRecoveryAlertSent !== 'boolean') throw new StorageError('Invalid poll alert marker');
+  return { schemaVersion: 3, pollAttempt, pollRecoveryAlertSent: data.pollRecoveryAlertSent ?? false, cycleStart, suggestions, locked: data.locked, reminderSentForDeadline: marker, pollSent: data.pollSent ?? false, pollPending: data.pollPending ?? (data.locked && !data.pollSent), reminderPendingForDeadline: reminderPending };
 }
 
 export class SuggestionStore {
@@ -85,6 +108,7 @@ export class SuggestionStore {
         return;
       }
       this.state = validate(JSON.parse(raw));
+      if (this.state.pollAttempt?.state === 'sending') this.state.pollAttempt.state = 'uncertain';
       this.unavailable = false;
     } catch (error) {
       this.unavailable = true;
@@ -131,7 +155,10 @@ export class SuggestionStore {
     if (this.state.locked) throw new Error('Suggestions are locked until the next cycle');
     const suggestions = this.state.suggestions.filter(([key]) => key !== suggestedByJid && !aliases.includes(key));
     suggestions.push([suggestedByJid, { movie, suggestedBy: suggestedByName, suggestedByJid, timestamp: new Date() }]);
-    this.commit({ ...this.state, suggestions, pollSent: false });
+    const pollAttempt = this.state.pollAttempt?.state === 'pending'
+      ? { ...this.state.pollAttempt, suggestions: suggestions.map(([, suggestion]) => suggestion) }
+      : this.state.pollAttempt;
+    this.commit({ ...this.state, suggestions, pollSent: false, pollAttempt });
   }
 
   getSuggestion(userJid: string): Suggestion | undefined {
@@ -151,7 +178,7 @@ export class SuggestionStore {
     if (this.requiresPollRecovery()) return;
     this.commit({ ...this.state, cycleStart,
       suggestions: this.state.pollSent ? [] : this.state.suggestions,
-      pollSent: false, locked: false,
+      pollSent: false, locked: false, pollAttempt: this.state.pollAttempt?.state === 'sent' ? null : this.state.pollAttempt,
     });
   }
 
@@ -162,11 +189,48 @@ export class SuggestionStore {
   beginReminder(deadline: Date): void { this.commit({ ...this.state, reminderPendingForDeadline: deadline.toISOString() }); }
   cancelReminder(): void { this.commit({ ...this.state, reminderPendingForDeadline: null }); }
   requiresPollRecovery(): boolean { return this.state.pollPending === true; }
-  beginPoll(): void { this.commit({ ...this.state, locked: true, pollPending: true }); }
-  cancelPoll(): void { this.commit({ ...this.state, locked: false, pollPending: false }); }
+  getPollAttempt(): PollAttempt | null { return structuredClone(this.state.pollAttempt ?? null); }
+  private newPollAttempt(deadline: Date, suggestions = this.getAllSuggestions()): PollAttempt {
+    return { deadline: deadline.toISOString(), state: 'pending', suggestions, introMessageId: null, pollMessageId: null };
+  }
+  ensurePollAttempt(deadline: Date): void {
+    if (this.state.pollAttempt || this.state.pollSent || this.requiresPollRecovery()) return;
+    this.commit({ ...this.state, pollAttempt: this.newPollAttempt(deadline), pollRecoveryAlertSent: false });
+  }
+  expirePollAttempt(nextDeadline: Date): void {
+    if (this.state.pollAttempt?.state !== 'pending' || this.requiresPollRecovery()) throw new StorageError('Cannot discard an uncertain poll');
+    this.commit({ ...this.state, suggestions: [], locked: false, pollSent: false, pollPending: false,
+      pollAttempt: this.newPollAttempt(nextDeadline, []), pollRecoveryAlertSent: false });
+  }
+  beginPoll(): void {
+    this.commit({ ...this.state, locked: true, pollPending: true,
+      pollAttempt: this.state.pollAttempt ? { ...this.state.pollAttempt, state: 'sending' } : null });
+  }
+  cancelPoll(): void {
+    if (this.state.pollAttempt?.introMessageId || this.state.pollAttempt?.pollMessageId) throw new StorageError('Partial poll requires reconciliation');
+    this.commit({ ...this.state, locked: false, pollPending: false,
+      pollAttempt: this.state.pollAttempt ? { ...this.state.pollAttempt, state: 'pending' } : null });
+  }
+  recordPollMessage(step: 'intro' | 'poll', messageId: string): void {
+    const attempt = this.state.pollAttempt;
+    if (!attempt || attempt.state !== 'sending' || !messageId) throw new StorageError('No active poll attempt');
+    this.commit({ ...this.state, pollAttempt: { ...attempt, [step === 'intro' ? 'introMessageId' : 'pollMessageId']: messageId } });
+  }
+  completePoll(receipt: PollReceipt): void {
+    const attempt = this.state.pollAttempt;
+    if (!attempt || !receipt?.introMessageId || (attempt.suggestions.length > 0 && !receipt.pollMessageId)) throw new StorageError('Poll completion missing message IDs');
+    this.commit({ ...this.state, locked: true, pollPending: false, pollSent: true,
+      pollAttempt: { ...attempt, ...receipt, pollMessageId: receipt.pollMessageId ?? null, state: 'sent' } });
+  }
+  markPollUncertain(): void {
+    this.commit({ ...this.state, locked: true, pollPending: true,
+      pollAttempt: this.state.pollAttempt ? { ...this.state.pollAttempt, state: 'uncertain' } : null });
+  }
+  wasPollRecoveryAlertSent(): boolean { return this.state.pollRecoveryAlertSent === true; }
+  markPollRecoveryAlertSent(): void { this.commit({ ...this.state, pollRecoveryAlertSent: true }); }
   lock(): void { this.commit({ ...this.state, locked: true }); }
   wasPollSent(): boolean { return this.state.pollSent; }
-  markPollSent(): void { this.commit({ ...this.state, pollSent: true, pollPending: false, locked: true }); }
+  markPollSent(): void { this.commit({ ...this.state, pollSent: true, pollPending: false, locked: true, pollAttempt: this.state.pollAttempt ? { ...this.state.pollAttempt, state: 'sent' } : null }); }
   unlock(): void { if (this.requiresPollRecovery()) throw new StorageError('Poll outcome uncertain; operator reconciliation required'); this.commit({ ...this.state, locked: false }); }
   reset(): void { if (this.requiresPollRecovery()) throw new StorageError('Poll outcome uncertain; operator reconciliation required'); this.commit({ ...emptyState(), cycleStart: this.getCycleStart() }); }
 }
