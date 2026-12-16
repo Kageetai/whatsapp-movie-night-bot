@@ -234,8 +234,8 @@ previously agreed protection: preserve evidence and require operator reconciliat
 - [x] Before an authorized deployment: stage the exact release, install/test on the server's runtime where appropriate, and identify a rollback release. Do not share production `auth_info` with a concurrent staging connection.
 - [x] Confirm the service is stopped and verify no orphaned bot child remains. Back up `.env`, `auth_info/`, `data/`, and previous code into a new private directory. Verify checksums before replacing code. If backup fails, stop deployment and restore service safely.
 - [ ] Deploy code without replacing persistent state. Start one instance and verify files match the tested commit, messaging readiness, public HTTP 200, and continued monitoring. Do not copy platform-specific dependencies from the development machine.
-- [ ] Any authorized live command test should use `/status`, not `/trigger-poll`. The latter sends a real poll. Verify the actual reply, not only an HTTP status or `RUNNING` process.
-- [ ] Test production mail only with clearly marked TEST messages, and verify mailbox receipt. Do not force logout, wipe auth, or fill disk to exercise alerts.
+- [x] Any authorized live command test should use `/status`, not `/trigger-poll`. The latter sends a real poll. Verify the actual reply, not only an HTTP status or `RUNNING` process.
+- [x] Test production mail only with clearly marked TEST messages, and verify mailbox receipt. Do not force logout, wipe auth, or fill disk to exercise alerts.
 - [ ] For rollback, account for schema changes. Old code must not overwrite newer state or reintroduce unconditional deletion of unsent suggestions. Restore code and state together only with a documented reconciliation decision; never assume an old auth backup should replace newer working credentials.
 
 ## Completion report expected from the implementing agent
@@ -390,3 +390,30 @@ Rollback must stop the new service and reconcile the current schema-3 attempt an
 any new suggestions before old code can write state. Do not blindly restore the
 old data archive or working auth credentials after production has resumed. Keep
 both private archives and the installed inventory for recovery.
+
+
+## Live command and mailbox verification: December 16
+
+A live `/status` was sent once through the existing WhatsApp Web account in the
+movie-night group. The actual group reply was observed:
+
+```text
+Deadline: Friday, 16:00 CET
+Time remaining: 2d 3m
+Suggestions so far: 1
+```
+
+One clearly marked TEST email was sent through the deployed alert module's bounded
+sendmail transport, using its configured recipient and sender. The unique subject
+marker was `BOT-TEST-20261216144119-d0f3b17f`; sendmail accepted it at
+`2026-12-16T14:41:19.538Z`. Delivery was verified in the receiving mailbox's Trash
+folder using the matching subject, recipient, Delivered-To header and message
+date. Its body was also verified as explicitly TEST ONLY, with the deployed release
+ID and verification token matching. This read-only verification used SSH after
+the 1Password-backed mailbox read timed out; mailbox contents and flags were
+preserved. Inbox, Archive and Spam searches had missed it because it was in Trash.
+No mailbox move or deletion was performed by this check, and no duplicate TEST
+message was sent. No poll was triggered and suggestions were not changed.
+
+These observations supersede the earlier unperformed live-command/mailbox gates.
+The UptimeRobot authenticated dashboard check remains login-blocked.
