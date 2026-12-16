@@ -105,7 +105,7 @@ Sources to recheck at execution time:
 **Interfaces:** Preserve application-level `initBot(config, onConnected?)`, message sending, and `getConnectionStatus()` behavior. Reconcile socket, JID, event, and auth APIs against the selected release instead of assuming 6.x compatibility.
 
 - [x] Select a current supported stable release with the advisory fixes. Inspect its actual dependency tree and security advisories, including cryptographic packages. Run `npm audit --omit=dev`, but review Git-sourced/aliased packages separately: an alias's version number is not necessarily the canonical package's advisory version. Do not assume updating a protocol number patches library vulnerabilities.
-- [ ] Test installation and module loading on the actual Linux/Uberspace Node version, including native/WASM requirements. Never upload macOS `node_modules` to Linux.
+- [x] Test installation and module loading on the actual Linux/Uberspace Node version, including native/WASM requirements. Never upload macOS `node_modules` to Linux.
 - [x] Extend lifecycle tests: handshake without catch-up remains unhealthy; readiness enables commands; startup/reconnect failures recover; stale callbacks cannot change readiness; logout stops reconnection. Keep unrelated-chat and own-device JID tests.
 - [x] Test the selected library's offline delivery behavior before removing `startOfflineCatchUp()`. Prove backlog larger than 100 drains and top-level status stanzas are acknowledged. Use upstream tests/source and controlled protocol fixtures; unit mocks alone cannot prove this works live.
 - [x] Choose one reconnect owner: the app's existing loop or the new library's supported lifecycle. Never run both. Adapt tests to ESM or changed APIs if necessary; do not keep CJS-only mocks that no longer intercept real imports.
@@ -231,8 +231,8 @@ previously agreed protection: preserve evidence and require operator reconciliat
 - [ ] At most one poll is in flight. Uncertain attempts cannot be erased by reset; definitely unsent rounds expire only at the approved cutoff. Automatic late posting follows the approved two-hour policy.
 - [ ] Auth files and backups remain private. `/health` exposes neither `suggestions` nor `locked`; socket-open without catch-up still returns 503.
 - [ ] Review the final implementation against the selected Baileys version and the user-approved scope. Update this plan with actual decisions and deviations.
-- [ ] Before an authorized deployment: stage the exact release, install/test on the server's runtime where appropriate, and identify a rollback release. Do not share production `auth_info` with a concurrent staging connection.
-- [ ] Stop the existing service and verify no orphaned bot child remains. Back up `.env`, `auth_info/`, `data/`, and previous code into a new private directory. Verify checksums before replacing code. If backup fails, stop deployment and restore service safely.
+- [x] Before an authorized deployment: stage the exact release, install/test on the server's runtime where appropriate, and identify a rollback release. Do not share production `auth_info` with a concurrent staging connection.
+- [x] Confirm the service is stopped and verify no orphaned bot child remains. Back up `.env`, `auth_info/`, `data/`, and previous code into a new private directory. Verify checksums before replacing code. If backup fails, stop deployment and restore service safely.
 - [ ] Deploy code without replacing persistent state. Start one instance and verify files match the tested commit, messaging readiness, public HTTP 200, and continued monitoring. Do not copy platform-specific dependencies from the development machine.
 - [ ] Any authorized live command test should use `/status`, not `/trigger-poll`. The latter sends a real poll. Verify the actual reply, not only an HTTP status or `RUNNING` process.
 - [ ] Test production mail only with clearly marked TEST messages, and verify mailbox receipt. Do not force logout, wipe auth, or fill disk to exercise alerts.
@@ -344,3 +344,49 @@ Task 4 final local verification: 130 tests pass on Node 26.15.0; TypeScript buil
 ESLint and git diff --check pass. No dependencies changed. The previous temporary
 Node 22 test binary is no longer present, so this follow-up does not claim a fresh
 Node 22 or Linux run. The previously documented operational release gates remain.
+
+
+## Production deployment: December 16, 2026
+
+The owner explicitly authorized retrying SSH, running Linux checks, and deploying
+if they passed. SSH succeeded. Deployed source release:
+`02fa570144d05816b9b605389d3c81d06c981802`.
+
+- Actual server: Linux x86_64, Node 22.23.5, npm 10.9.9.
+- Private stage: `/home/kagee7ai/releases/whatsapp-movie-night-bot/02fa570.aTPres`.
+  The Git source archive SHA-256 was
+  `4c225c18d584dcddef62b04f2194af3367453577fdd7a79aa21ff45a5bd71756`.
+- Linux `npm ci`, TypeScript build, all **130 tests**, ESLint, bundled WASM crypto
+  initialization and private-copy state migration passed. Production dependency
+  audit: zero findings. No staging socket used production authentication.
+- Supervisor was already STOPPED since December 15 at 22:32. No orphaned bot
+  processes remained before backup or installation.
+- Verified private backup:
+  `/home/kagee7ai/backups/whatsapp-movie-night-bot/20261216T142856Z-before-02fa570.harCjz`.
+  `state.tar.gz` contains `.env`, `auth_info/` and `data/`; `code.tar.gz` contains
+  old code/dependencies. Both archives passed tar comparison and SHA-256 checks.
+  `replaced/` also retains prior deployed source/dependency roots.
+- All **5,996** installed source/build/dependency files and symlinks matched the
+  tested stage. Persistent state matched its backup before startup. A failed
+  installation would restore replaced code and leave the previously stopped
+  service stopped; no failure occurred.
+- Supervisor started successfully. Existing WhatsApp authentication worked;
+  messaging readiness reached true with zero reconnect attempts. Exactly one
+  application Node process was observed (PID 30106; Supervisor wrapper PID 30085).
+- Public `https://kageetai.net/health` returned HTTP 200 with `status: ok` and
+  `whatsapp.connected: true`. Uberspace confirmed only the existing `/health`
+  backend route to port 3000. No new public endpoint or monitor was created.
+- Live state migrated to schema 3 with the existing **one suggestion preserved**,
+  cycle `2026-12-12`, and pending deadline `2026-12-18T15:00:00.000Z` (Friday 16:00
+  Berlin). `.env` and authentication files were preserved, not replaced.
+
+The UptimeRobot dashboard opened at login, so its authenticated monitor state was
+not verified. No live `/status` group message or production TEST email was sent.
+Those specific end-to-end checks remain unperformed; Linux/module/state/readiness
+and public HTTP verification are complete. No GitHub push or hosted Actions run
+was performed.
+
+Rollback must stop the new service and reconcile the current schema-3 attempt and
+any new suggestions before old code can write state. Do not blindly restore the
+old data archive or working auth credentials after production has resumed. Keep
+both private archives and the installed inventory for recovery.
