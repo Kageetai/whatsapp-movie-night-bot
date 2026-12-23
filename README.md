@@ -83,7 +83,7 @@ Suggestions save immediately; a new suggestion replaces your previous selection.
 
 | Endpoint | Description |
 |----------|-------------|
-| `GET /health` | Health check (for keep-alive) |
+| `GET /health` | WhatsApp readiness and uptime monitoring |
 | `GET /status` | Bot status and next deadline |
 | `GET /trigger-poll` | Manually trigger the poll |
 
@@ -95,12 +95,24 @@ The bot fetches the current WhatsApp protocol version before each connection att
 
 Temporary disconnects retry after 2, 4, 8, 16, and 30 seconds, then 1, 2, 4, and at most 5 minutes between attempts. Successful connection resets the backoff. Status 401 means re-pairing is required and stops retries. Initial connection and reconnection setup errors are logged and retried as well.
 
-`GET /health` returns HTTP 200 only after WhatsApp connects and finishes offline catch-up, and HTTP 503 during startup, catch-up, disconnection, or logout. Its `whatsapp` object includes `connected`, `disconnectedSince`, `lastDisconnectCode`, and `reconnectAttempts`. Configure an external uptime monitor to alert on sustained 503 responses or an unreachable server; Supervisor's `RUNNING` state alone does not establish WhatsApp connectivity. The endpoint reports messaging readiness, not an end-to-end message delivery test.
+`GET /health` returns HTTP 200 only after WhatsApp connects and finishes offline catch-up, and HTTP 503 during startup, catch-up, disconnection, or logout. Its `whatsapp` object includes `connected`, `disconnectedSince`, `lastDisconnectCode`, and `reconnectAttempts`. Supervisor's `RUNNING` state alone does not establish WhatsApp connectivity. The endpoint reports messaging readiness, not an end-to-end message delivery test.
 
 Baileys handles offline batches and top-level status acknowledgements. Application
 readiness waits for offline completion, rather than only the handshake.
 
 After five minutes continuously offline, the bot logs an error and emails `ALERT_EMAIL_TO` through local `sendmail`. Successful alerts are sent once per outage; failed deliveries retry every minute. A successful connection rearms the alert. Logout retains the immediate re-pairing alert described below. An external monitor is still needed for a stopped process or unreachable host, since the bot cannot email while it is not running.
+
+### Production monitoring
+
+[UptimeRobot](https://dashboard.uptimerobot.com/monitors/804963800) checks
+the production [health endpoint](https://kageetai.net/health) every five
+minutes. UptimeRobot can alert when the endpoint is unreachable or returns an
+error, including when the bot is down and cannot send its own email alert.
+Only `/health` is exposed publicly. `/status` and `/trigger-poll` remain private.
+
+The monitor is managed in the owner's UptimeRobot account. After each release,
+confirm that the public endpoint returns HTTP 200 and the existing monitor shows
+**Up**.
 
 ### Unsent polls and weekly resets
 
