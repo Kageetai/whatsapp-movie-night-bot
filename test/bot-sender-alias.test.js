@@ -21,10 +21,10 @@ for (const [primary, alternate, existing] of [[LID, PN, [PN]], [PN, LID, [LID]],
     const suggestPath = require.resolve('../dist/commands/suggest.js');
     for (const key of [botPath, commandsPath, suggestPath]) delete require.cache[key];
     Module._load = function(request, parent, isMain) {
+      if (request === './services/auth-state') return { async openAuthState() { return { state: { creds: {}, keys: {} }, saveCreds() {} }; } };
       if (request === '@whiskeysockets/baileys') return { ...realBaileys, __esModule: true,
         default: () => ({ ev: { on(event, handler) { handlers[event] = handler; } }, async sendMessage() {} }),
         async fetchLatestWaWebVersion() { return { isLatest: true, version: [2, 3000, 1] }; },
-        async useMultiFileAuthState() { return { state: { creds: {}, keys: {} }, saveCreds() {} }; },
         makeCacheableSignalKeyStore: keys => keys,
       };
       if (request === '../store') return { ...require('../dist/store.js'), store };

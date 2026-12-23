@@ -18,6 +18,9 @@ test('initBot fetches the current protocol with a timeout and skips history sync
   };
 
   Module._load = function loadWithFakeBaileys(request, parent, isMain) {
+    if (request === './services/auth-state') return {
+      async openAuthState() { return { state: { creds, keys: {} }, async saveCreds() {} }; },
+    };
     if (request === '@whiskeysockets/baileys') {
       return {
         __esModule: true,
@@ -27,12 +30,6 @@ test('initBot fetches the current protocol with a timeout and skips history sync
         },
         DisconnectReason: { loggedOut: 401 },
         jidNormalizedUser,
-        async useMultiFileAuthState() {
-          return {
-            state: { creds, keys: {} },
-            async saveCreds() {},
-          };
-        },
         async fetchLatestWaWebVersion(options) {
           assert.ok(options.signal instanceof AbortSignal);
           fetchLatestVersionCalls += 1;

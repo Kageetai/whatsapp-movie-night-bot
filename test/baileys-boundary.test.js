@@ -33,12 +33,13 @@ test('installed upstream catch-up drains 250 stanzas across batches and stops at
   const context = { setTimeout, clearTimeout, closed: false, offlineCatchUpActive: false,
     offlineStanzasSinceRequest: 0, offlineBatchTimer: undefined, OFFLINE_BATCH_SIZE: 100,
     OFFLINE_BATCH_DEBOUNCE_MS: 100, logger: { debug() {}, info() {}, warn() {} },
+    getBinaryNodeChild: require('@whiskeysockets/baileys').getBinaryNodeChild,
     ws: { isOpen: true, on(event, handler) { handlers[event] = handler; } },
     async sendNode(node) { requests.push(node.content[0].attrs.count); },
   };
   vm.createContext(context);
   vm.runInContext(source.slice(start, end) + ';globalThis.note = noteOfflineStanza; globalThis.stop = stopOfflineCatchUp;', context);
-  await handlers['CB:ib,,offline_preview']({ attrs: { count: '250' } });
+  await handlers['CB:ib,,offline_preview']({ tag: 'ib', attrs: {}, content: [{ tag: 'offline_preview', attrs: { count: '250' } }] });
   for (const count of [100, 100, 50]) {
     for (let i=0; i<count; i++) context.note({ attrs: { offline: '0' } });
     t.mock.timers.tick(100);

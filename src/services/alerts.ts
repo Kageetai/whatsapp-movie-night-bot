@@ -41,13 +41,13 @@ export function sendConnectionOfflineEmail(recipient: string, statusCode: number
   return sendEmail(buildAlertEmail(recipient, 'WhatsApp connection offline', [
     'The bot has been disconnected from WhatsApp for at least 5 minutes.',
     `Last disconnect status: ${statusCode ?? 'unknown'}. Automatic reconnection continues.`,
-    'Check the bot logs and Baileys protocol compatibility. Do not delete auth_info based on this alert.',
+    'Check the bot logs and Baileys protocol compatibility. Do not delete auth_db based on this alert.',
   ]));
 }
 
 export function sendAuthStorageWarningEmail(recipient: string, bytes: number): Promise<void> {
   return sendEmail(buildAlertEmail(recipient, 'WhatsApp auth storage warning', [
-    `auth_info uses ${(bytes / 1024 / 1024).toFixed(1)} MiB of disk space (warning threshold: 10 MiB).`,
+    `auth_db uses ${(bytes / 1024 / 1024).toFixed(1)} MiB of disk space (warning threshold: 10 MiB).`,
     'Check disk usage on the bot server. No files have been deleted.',
     'Do not delete session files by age; they contain required encryption state.',
   ]));

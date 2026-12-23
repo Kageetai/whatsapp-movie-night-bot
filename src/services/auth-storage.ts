@@ -13,13 +13,13 @@ export async function checkAuthStorage(recipient?: string): Promise<void> {
   checking = true;
   try {
     try {
-      await stat('./auth_info');
+      await stat('./auth_db');
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       warned = false;
       return;
     }
-    const { stdout } = await runFile('du', ['-sk', './auth_info'], { timeout: 30000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024, encoding: 'utf8' });
+    const { stdout } = await runFile('du', ['-sk', './auth_db'], { timeout: 30000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024, encoding: 'utf8' });
     const match = /^(\d+)\s/.exec(stdout);
     if (!match) throw new Error('Unexpected du output');
     const bytes = Number(match[1]) * 1024;
@@ -28,7 +28,7 @@ export async function checkAuthStorage(recipient?: string): Promise<void> {
       return;
     }
     if (warned) return;
-    console.warn(`auth_info storage warning: ${(bytes / 1024 / 1024).toFixed(1)} MiB (threshold: 10 MiB). No files deleted.`);
+    console.warn(`auth_db storage warning: ${(bytes / 1024 / 1024).toFixed(1)} MiB (threshold: 10 MiB). No files deleted.`);
     if (recipient) await sendAuthStorageWarningEmail(recipient, bytes);
     warned = true;
   } catch (error) {

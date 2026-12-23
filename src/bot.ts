@@ -1,6 +1,5 @@
 import makeWASocket, {
   DisconnectReason,
-  useMultiFileAuthState,
   WASocket,
   WAMessage,
   makeCacheableSignalKeyStore,
@@ -16,8 +15,10 @@ import { createPollData } from './services/poll';
 import { Config, PreSendError, Suggestion, PollProgress, PollReceipt } from './types';
 import { sendDeviceRemovedEmail, sendConnectionOfflineEmail } from './services/alerts';
 import { suppressSignalSessionLogs } from './services/logging';
+import { openAuthState } from './services/auth-state';
 
 let sock: WASocket | null = null;
+let authStore: Awaited<ReturnType<typeof openAuthState>> | undefined;
 let groupJid: string | null = null;
 let reconnectAttempts = 0;
 let deviceRemovedAlertSent = false;
@@ -123,7 +124,8 @@ function scheduleReconnect(config: Config, onConnected?: () => Promise<void>): v
 async function connectSocket(config: Config, onConnected?: () => Promise<void>): Promise<WASocket> {
   sock = null;
   connected = false;
-  const { state, saveCreds } = await useMultiFileAuthState('./auth_info');
+  authStore ??= await openAuthState();
+  const { state, saveCreds } = authStore;
   let version: WAVersion | undefined;
   try {
     const result = await fetchLatestWaWebVersion({ signal: AbortSignal.timeout(10000) });
@@ -211,7 +213,7 @@ async function connectSocket(config: Config, onConnected?: () => Promise<void>):
             '============================================================',
             '🤖 MOVIE NIGHT BOT OFFLINE — WHATSAPP RE-PAIR REQUIRED',
             'WhatsApp removed the linked-device session (status 401).',
-            'The bot cannot respond until auth_info is replaced and a new QR code is scanned.',
+            'The bot cannot respond until the authentication database is replaced and a new QR code is scanned.',
             '============================================================',
           ].join('\n')
         );

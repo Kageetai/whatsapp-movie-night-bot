@@ -115,61 +115,39 @@ Dated successful delivery prevents another send in that cycle and permits reset.
 Concurrent polls are rejected. Weekly rollover during a poll is deferred. See the
 schema migration and uncertainty procedure below before upgrading existing state.
 
-The WhatsApp session is stored in `auth_info/`. On Render's free tier, this directory is ephemeral. You'll need to re-scan the QR code after each deploy.
+The WhatsApp session is stored in `auth_db/auth.sqlite` using Baileys’ SQLite adapter with Node's built-in SQLite driver. The directory is private and includes SQLite journal files. On Render's free tier, this directory is ephemeral. You will need to scan a QR code again if the session is lost.
 
-When `GROUP_JID` is configured, unrelated incoming chats are ignored before decryption. The configured group, the linked account's own devices, and WhatsApp system traffic remain enabled. Without `GROUP_JID`, filtering stays disabled for group discovery. This reduces new encryption-session files from unrelated chats; it does not remove existing files or cap authentication storage. Check usage with `du -sh auth_info`; do not delete session files by age.
+When `GROUP_JID` is configured, unrelated incoming chats are ignored before decryption. The configured group, linked account's own devices, and WhatsApp system traffic remain enabled. Without `GROUP_JID`, filtering stays disabled for group discovery. The filter reduces unrelated sessions but does not cap storage.
 
-At startup and hourly, the bot checks allocated disk usage in `auth_info/` using the server's `du -sk` command. At 10 MiB or more it logs a warning and emails `ALERT_EMAIL_TO` when configured. It alerts once until usage drops below the threshold, or the process restarts; failed emails are retried on the next check. This uses the same allocation measurement as `du -sh auth_info`, with different display rounding. The server must provide `du` on the bot's PATH. No files are deleted automatically.
+At startup and hourly, the bot checks allocated disk usage in `auth_db/` including SQLite sidecar files with `du -sk`. At 10 MiB or more it logs a warning and emails `ALERT_EMAIL_TO` when configured. It alerts once until usage drops below the threshold or the process restarts. Failed emails are retried on the next check. No files are deleted automatically.
 
-File content size counts the bytes inside files; disk usage counts the filesystem blocks allocated to them, plus directory storage. For example, on a filesystem with 4 KiB blocks, a 950-byte file typically occupies 4 KiB. Thousands of small encryption-key files can therefore contain about 1 MiB of data while using about 8 MiB of disk space. Sparse files demonstrate the reverse: their logical size can exceed the blocks actually allocated. The warning measures allocated space, rather than logical size or remaining account quota.
+If WhatsApp removes the linked-device session, the bot prints a re-pairing warning and emails `ALERT_EMAIL_TO`, retrying failed attempts each minute until local transport accepts one alert. Email uses the server's local `sendmail`. Set `ALERT_EMAIL_FROM` only to override the local sender address.
 
-If WhatsApp removes the linked-device session, the bot prints a prominent
-re-pairing warning and emails `ALERT_EMAIL_TO`, retrying failed attempts each minute
-until local transport accepts one alert per logout episode.
-Email is delivered through the server's local `sendmail` installation and no
-message is sent to the WhatsApp group. Set `ALERT_EMAIL_FROM` only if you need
-to override the default local sender address.
+### Migrate a legacy auth directory
 
-For persistent sessions, consider:
-- Render's paid tier with persistent disk
-- Storing auth state in a database
-- Using environment variables (encoded)
+While the bot is stopped, install the locked dependencies and run:
+
+```sh
+npm ci
+npm run migrate:auth
+```
+
+The migration copies credentials and all supported Signal records to a temporary SQLite database, verifies each value after reopening it, checks database integrity, and publishes it only after verification. An existing database is never overwritten. The source `auth_info/` remains intact as a private recovery backup. Startup refuses to generate a new session when legacy auth exists but the migrated database is missing.
+
+Verify the bot replies to `/status` after resuming service. A valid migrated linked-device session should reconnect without a QR code. Keep the legacy backup until successful live verification. If the session has meanwhile been removed by WhatsApp, re-pairing may still be necessary.
 
 ### Responding to an auth storage warning
 
-10 MiB is an investigation threshold, not evidence that the session is broken or the server is running out of space. There is no safe age-based cleanup: an old session file may still be needed to decrypt messages.
+10 MiB is an investigation threshold. Check allocated disk space and available space:
 
-1. From the project directory on the server, check disk usage, free space, and file count:
+```sh
+du -sh auth_db auth_info
+df -h .
+```
 
-   ```sh
-   du -sh auth_info
-   df -h .
-   find auth_info -maxdepth 1 -type f | wc -l
-   ```
+SQLite substantially reduces per-key filesystem allocation overhead, but does not cap the number of pre-keys Baileys generates. Compare usage over time and inspect connection and decryption errors if it continues growing. Do not delete encryption keys based on age. The legacy backup consumes disk space separately from the active database.
 
-   On Linux, inspect the largest files without reading their contents:
-
-   ```sh
-   find auth_info -maxdepth 1 -type f -printf '%s %f\n' | sort -nr | head -20
-   ```
-
-2. Confirm `GROUP_JID` is set to the movie-night group and the deployed bot includes the chat filter. Restart after changing configuration. The filter reduces future session creation from unrelated chats; it does not remove sessions already stored.
-
-3. Record the size and count, then compare them the following day. If storage is stable and free space is sufficient, leave the files alone. If it keeps growing quickly, inspect bot logs for repeated connection/decryption errors and investigate the deployed Baileys version and account traffic before changing the threshold. Do not merely raise the threshold to hide unexplained growth.
-
-   The warning does not send periodic reminders while usage remains above 10 MiB. Follow up after the first alert; another alert occurs only after usage falls below the threshold and crosses it again, or after a process restart.
-
-4. For selective cleanup, group-specific `sender-key-` filenames can identify keys belonging to other groups or status broadcasts. Only quarantine files positively identified as outside the configured group, with the bot stopped. Keep the configured group's sender keys and sender-key memory, shared `session-` files, pre-keys, account credentials, and app-state files. Do not assume a shared session is unused because its identifier is unfamiliar or its timestamp is old. Move candidates into a private directory outside `auth_info`, record the filenames for rollback, then restart the bot and verify `/status` in the configured group. Moving files on the same filesystem reduces `auth_info` usage but does not free account disk space until the quarantine is deleted. Keep the backup until verification is complete; restore it with the bot stopped if needed. Never put quarantine directories inside `auth_info`, because they would still count toward the warning.
-
-5. If a fresh linked-device session is needed, plan a short outage with access to the account's phone. Stop the bot through its existing process manager, rename `auth_info` to an unused backup name, restart the bot, and scan the new QR code. For example, **only while the bot is stopped**, and after confirming the destination does not exist:
-
-   ```sh
-   mv auth_info auth_info.before-reset
-   ```
-
-   Verify the bot reconnects and responds to `/status` in the configured group. The backup still consumes disk space; remove it only after the new session works and you no longer need the old state. Re-pairing can recreate some files, and the bot may miss commands during the outage. Never run two bot processes against the same auth directory.
-
-Treat `auth_info` and its backups as credentials: keep them private, out of Git, and out of public logs. A reset is a recovery option, not routine maintenance or a guaranteed fix for continuing growth.
+Treat the database, SQLite sidecars and any legacy auth files as credentials. Keep them private and out of Git. Back up or move auth directories only while the bot is stopped. If a fresh linked-device session is needed, move both `auth_db/` and any `auth_info/` to private unused backup locations before starting and scanning the new QR code. Never use the same WhatsApp session concurrently in two bot processes.
 
 ## Development
 
@@ -195,16 +173,15 @@ pushes to main/master on Node 22. A local pass does not verify a hosted Actions 
 
 ### Baileys 7 migration
 
-Pinned Baileys 7.2.0 uses libsignal 7.0.1 and baileys-core 0.6.1 (bundled
-WebAssembly). The application keeps its reconnect loop and Baileys' default
+Pinned Baileys 7.3.0 uses bundled WebAssembly crypto. The application keeps its reconnect loop and Baileys' default
 legacy `autoConnect` mode; do not enable a second reconnect owner. Offline batches
 and status acknowledgements now belong to Baileys. Readiness still requires both
 socket open and offline completion. Protocol lookup uses the cancellable WhatsApp
 web-version helper with a 10-second deadline and installed-version fallback.
 
 The CommonJS entry point requires Node 22.23.5 or later for synchronous ESM
-loading. Keep the existing private `auth_info` directory; SQLite migration is not
-required. Back it up with the service stopped before upgrading. Install with
+loading. Migrate the existing private `auth_info` directory to SQLite with the
+service stopped and keep the original as a backup. Install with
 `npm ci` on Linux, never copy macOS dependencies. Linux Node 22.23.5 installation,
 WASM loading, session reuse, and live catch-up remain release gates. Never connect
 a copied production session alongside the running bot.
@@ -222,7 +199,7 @@ Legacy movie metadata omitted by older files defaults to empty overview and null
 links. Other invalid types and dates are rejected. No automatic corrupt-file reset.
 
 Poll and reminder intent is saved before sending. Each fulfilled poll send saves
-its message ID before the next step. A fulfilled Baileys 7.2.0 send returns a
+its message ID before the next step. A fulfilled Baileys 7.3.0 send returns a
 locally generated message after relay; this does not prove a server ACK or
 recipient delivery. The pending/sending boundary survives crashes before IDs
 can be saved. A send failure without proof
@@ -283,7 +260,7 @@ the owner's UptimeRobot account; reuse it and verify it after releases.
 
 Deployment requires separate authorization. Stage a tested release, run `npm ci`
 and checks on Linux Node 22.23.5, stop the one Supervisor instance, verify no child
-remains, and privately back up code plus `.env`, `auth_info/`, and `data/` before
+remains, and privately back up code plus `.env`, `auth_db/`, `auth_info/`, and `data/` before
 replacement. Verify backup checksums. Deploy source without persistent state or
 macOS node_modules. Start one instance and verify readiness, public HTTP 200,
 monitoring, and a real `/status` reply. A rollback must account for the newer

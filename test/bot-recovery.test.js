@@ -26,6 +26,7 @@ function setup(t, { versionResult, versionError } = {}) {
   console.error = (...args) => logs.push(args.join(' '));
   console.warn = (...args) => logs.push(args.join(' '));
   Module._load = function(request, parent, isMain) {
+    if (request === './services/auth-state') return { async openAuthState() { return { state: { creds: {}, keys: {} }, saveCreds() {} }; } };
     if (request === '@whiskeysockets/baileys') return {
       __esModule: true,
       default(options) {
@@ -49,7 +50,6 @@ function setup(t, { versionResult, versionError } = {}) {
       },
       DisconnectReason: { loggedOut: 401 },
       jidNormalizedUser: (jid) => jid,
-      async useMultiFileAuthState() { return { state: { creds: {}, keys: {} }, saveCreds() {} }; },
       makeCacheableSignalKeyStore: (keys) => keys,
       async fetchLatestWaWebVersion() {
         if (versionError) throw versionError;
