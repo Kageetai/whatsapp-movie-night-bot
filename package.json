@@ -39,7 +39,7 @@
     "@typescript-eslint/parser": "^8.22.0",
     "eslint": "^10.17.0",
     "ts-node": "^10.9.2",
-    "typescript": "^5.7.3"
+    "typescript": "^7.1.2"
   },
   "engines": {
     "node": ">=22.23.5"
