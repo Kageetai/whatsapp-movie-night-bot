@@ -9,6 +9,7 @@ dist/
 
 # Baileys session data
 auth_info/
+auth_db/
 
 # IDE
 .vscode/

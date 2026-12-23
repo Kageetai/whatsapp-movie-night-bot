@@ -1,9 +1,11 @@
 import 'dotenv/config';
 import { Config } from './types';
+import { store } from './store';
 import { initBot, sendPoll, sendSuggestionReminder } from './bot';
 import { initTMDB } from './services/tmdb';
 import { initScheduler } from './services/scheduler';
 import { createServer } from './server';
+import { sendPollRecoveryEmail } from './services/alerts';
 import { startAuthStorageMonitor } from './services/auth-storage';
 
 function loadConfig(): Config {
@@ -38,10 +40,17 @@ async function main(): Promise<void> {
     deadlineHour: config.deadlineHour,
   });
 
-  scheduler.onPollTime(async () => {
+  store.load();
+  await scheduler.reconcileCycle();
+
+  scheduler.onPollTime(async (suggestions, progress) => {
     console.log('Sending poll...');
-    await sendPoll();
+    return sendPoll(suggestions, progress);
   });
+
+  if (config.alertEmailTo) {
+    scheduler.onPollRecoveryNeeded(() => sendPollRecoveryEmail(config.alertEmailTo!));
+  }
 
   scheduler.onReminderTime(async () => {
     console.log('Sending suggestion reminder...');
@@ -55,6 +64,7 @@ async function main(): Promise<void> {
   createServer(config.port);
 
   await initBot(config, async () => {
+    await scheduler.checkOverduePoll();
     await scheduler.checkReminder();
   });
   startAuthStorageMonitor(config.alertEmailTo);

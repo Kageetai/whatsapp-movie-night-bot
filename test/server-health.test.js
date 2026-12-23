@@ -27,3 +27,20 @@ test('health returns 503 while WhatsApp is unavailable and 200 after recovery', 
     assert.equal(Object.hasOwn(body, 'locked'), false);
   }
 });
+
+test('private manual poll route reports sent, expired, busy and uncertain outcomes honestly', async (t) => {
+  const original = Module._load; const routes = {}; let outcome;
+  Module._load = function(request, parent, isMain) {
+    if (request === 'express') return () => ({ get(route, handler) { routes[route] = handler; }, listen() {} });
+    if (request === './services/scheduler') return { getScheduler: () => ({ async triggerPoll() { return outcome; } }) };
+    return original.call(this, request, parent, isMain);
+  };
+  const modulePath = require.resolve('../dist/server.js'); delete require.cache[modulePath];
+  t.after(() => { Module._load = original; delete require.cache[modulePath]; });
+  require(modulePath).createServer(0);
+  for (const [result, expected] of [['sent', 200], ['already-sent', 200], ['expired', 200], ['in-progress', 409], ['uncertain', 409]]) {
+    outcome = result; let status; let body;
+    await routes['/trigger-poll']({}, { status(code) { status = code; return this; }, json(value) { body = value; } });
+    assert.equal(status, expected); assert.equal(body.status, result === 'sent' ? 'ok' : result);
+  }
+});

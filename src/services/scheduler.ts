@@ -1,5 +1,6 @@
 import cron, { ScheduledTask } from 'node-cron';
-import { store } from '../store';
+import { store, SuggestionStore } from '../store';
+import { PreSendError, Suggestion, PollProgress, PollReceipt, PollTriggerResult } from '../types';
 
 export interface SchedulerConfig {
   timezone: string;
@@ -7,32 +8,30 @@ export interface SchedulerConfig {
   deadlineHour: number;
 }
 
+const POLL_GRACE_MS = 2 * 60 * 60 * 1000;
 const REMINDER_WINDOW_MS = 24 * 60 * 60 * 1000;
-
-interface ReminderStore {
-  getSuggestionCount(): number;
-  wasReminderSentFor(deadline: Date): boolean;
-  markReminderSentFor(deadline: Date): void;
-}
 
 export class Scheduler {
   private config: SchedulerConfig;
-  private reminderStore: ReminderStore;
-  private pollCallback: (() => Promise<void>) | null = null;
+  private suggestionStore: SuggestionStore;
+  private pollCallback: ((suggestions: Suggestion[], progress: PollProgress) => Promise<PollReceipt>) | null = null;
   private reminderCallback: (() => Promise<void>) | null = null;
   private cronJob: ScheduledTask | null = null;
   private reminderCronJob: ScheduledTask | null = null;
   private resetCronJob: ScheduledTask | null = null;
+  private recoveryCallback: (() => Promise<void>) | null = null;
+  private recoveryAlertInProgress = false;
   private reminderInProgress = false;
   private pollInProgress = false;
   private resetPending = false;
+  private pendingCycle: string | null = null;
 
-  constructor(config: SchedulerConfig, reminderStore: ReminderStore = store) {
+  constructor(config: SchedulerConfig, suggestionStore: SuggestionStore = store) {
     this.config = config;
-    this.reminderStore = reminderStore;
+    this.suggestionStore = suggestionStore;
   }
 
-  onPollTime(callback: () => Promise<void>): void {
+  onPollTime(callback: (suggestions: Suggestion[], progress: PollProgress) => Promise<PollReceipt>): void {
     this.pollCallback = callback;
   }
 
@@ -40,21 +39,39 @@ export class Scheduler {
     this.reminderCallback = callback;
   }
 
+  onPollRecoveryNeeded(callback: () => Promise<void>): void { this.recoveryCallback = callback; }
+
+  private async notifyPollRecovery(): Promise<void> {
+    if (!this.recoveryCallback || this.recoveryAlertInProgress || this.suggestionStore.wasPollRecoveryAlertSent()) return;
+    this.recoveryAlertInProgress = true;
+    try {
+      await this.recoveryCallback();
+      this.suggestionStore.markPollRecoveryAlertSent();
+    } catch (error) {
+      console.error('Failed to send poll recovery alert; will retry:', error);
+    } finally { this.recoveryAlertInProgress = false; }
+  }
+
   async checkReminder(now = new Date()): Promise<void> {
     if (!this.reminderCallback || this.reminderInProgress) return;
 
+    this.reconcileCycleState(now);
     const deadline = this.getNextDeadline(now);
     const timeUntilDeadline = deadline.getTime() - now.getTime();
     if (timeUntilDeadline <= 0 || timeUntilDeadline > REMINDER_WINDOW_MS) {
       return;
     }
-    if (this.reminderStore.getSuggestionCount() > 0) return;
-    if (this.reminderStore.wasReminderSentFor(deadline)) return;
+    if (this.suggestionStore.getSuggestionCount() > 0) return;
+    if (this.suggestionStore.wasReminderSentFor(deadline)) return;
 
     this.reminderInProgress = true;
     try {
+      this.suggestionStore.beginReminder(deadline);
       await this.reminderCallback();
-      this.reminderStore.markReminderSentFor(deadline);
+      this.suggestionStore.markReminderSentFor(deadline);
+    } catch (error) {
+      if (error instanceof PreSendError) this.suggestionStore.cancelReminder();
+      throw error;
     } finally {
       this.reminderInProgress = false;
     }
@@ -70,7 +87,7 @@ export class Scheduler {
       async () => {
         console.log('Poll time triggered by scheduler');
         try {
-          await this.triggerPoll();
+          await this.checkOverduePoll();
         } catch (error) {
           console.error('Failed to send poll; suggestions retained:', error);
         }
@@ -84,6 +101,7 @@ export class Scheduler {
       '* * * * *',
       async () => {
         try {
+          await this.checkOverduePoll();
           await this.checkReminder();
         } catch (error) {
           console.error('Failed to send suggestion reminder:', error);
@@ -98,8 +116,8 @@ export class Scheduler {
     this.resetCronJob = cron.schedule(
       resetCronExpression,
       () => {
-        console.log('Weekly reset triggered');
-        this.reset();
+        try { this.reconcileCycleState(new Date()); }
+        catch (error) { console.error('Weekly reconciliation failed:', error); }
       },
       {
         timezone,
@@ -111,24 +129,55 @@ export class Scheduler {
     );
   }
 
-  async triggerPoll(): Promise<void> {
-    if (this.pollInProgress) throw new Error('Poll send already in progress');
-    if (!this.pollCallback || store.wasPollSent()) return;
+  async triggerPoll(now = new Date()): Promise<PollTriggerResult> {
+    if (this.pollInProgress) return 'in-progress';
+    if (this.reconcileCycleState(now)) return 'expired';
+    if (this.suggestionStore.requiresPollRecovery()) { await this.notifyPollRecovery(); return 'uncertain'; }
+    if (this.suggestionStore.wasPollSent()) return 'already-sent';
+    if (!this.pollCallback) return 'not-due';
     this.pollInProgress = true;
-    store.lock();
+    let started = false;
     try {
-      await this.pollCallback();
-      store.markPollSent();
+      this.suggestionStore.beginPoll();
+      started = true;
+      const attempt = this.suggestionStore.getPollAttempt()!;
+      const receipt = await this.pollCallback(attempt.suggestions, (step, id) => this.suggestionStore.recordPollMessage(step, id));
+      this.suggestionStore.completePoll(receipt);
+      return 'sent';
     } catch (error) {
-      store.unlock();
-      throw error;
+      if (!started) throw error;
+      const attempt = this.suggestionStore.getPollAttempt();
+      if (error instanceof PreSendError && !attempt?.introMessageId && !attempt?.pollMessageId) {
+        this.suggestionStore.cancelPoll();
+        throw error;
+      }
+      try { this.suggestionStore.markPollUncertain(); }
+      catch { /* The persisted sending intent still blocks retry after a failed outcome write. */ }
+      console.error('Poll outcome uncertain; operator reconciliation required');
+      await this.notifyPollRecovery();
+      return 'uncertain';
     } finally {
       this.pollInProgress = false;
+      if (this.pendingCycle) {
+        const cycle = this.pendingCycle;
+        this.pendingCycle = null;
+        this.suggestionStore.rolloverCycle(cycle);
+      }
       if (this.resetPending) {
         this.resetPending = false;
         this.reset();
       }
     }
+  }
+
+  async checkOverduePoll(now = new Date()): Promise<PollTriggerResult> {
+    if (this.pollInProgress) return 'in-progress';
+    if (this.reconcileCycleState(now)) return 'expired';
+    if (this.suggestionStore.requiresPollRecovery()) { await this.notifyPollRecovery(); return 'uncertain'; }
+    if (this.suggestionStore.wasPollSent()) return 'already-sent';
+    const attempt = this.suggestionStore.getPollAttempt();
+    if (!attempt || now.getTime() < Date.parse(attempt.deadline)) return 'not-due';
+    return this.triggerPoll(now);
   }
 
   reset(): void {
@@ -137,12 +186,16 @@ export class Scheduler {
       console.warn('Weekly reset deferred: poll send in progress');
       return;
     }
-    if (store.getSuggestionCount() > 0 && !store.wasPollSent()) {
-      store.unlock();
+    if (this.suggestionStore.requiresPollRecovery()) {
+      console.warn('Weekly reset skipped: poll outcome uncertain; operator reconciliation required');
+      return;
+    }
+    if (this.suggestionStore.getSuggestionCount() > 0 && !this.suggestionStore.wasPollSent()) {
+      this.suggestionStore.unlock();
       console.warn('Weekly reset skipped: unsent suggestions retained for the next poll');
       return;
     }
-    store.reset();
+    this.suggestionStore.reset();
     console.log('Suggestions reset for new week');
   }
 
@@ -152,74 +205,63 @@ export class Scheduler {
     }
   }
 
+  async reconcileCycle(now = new Date()): Promise<void> {
+    this.reconcileCycleState(now);
+  }
+
+  private reconcileCycleState(now: Date): boolean {
+    const calendar = this.localCalendar(now);
+    calendar.setUTCDate(calendar.getUTCDate() - (calendar.getUTCDay() + 1) % 7);
+    const cycle = calendar.toISOString().slice(0, 10);
+    if (this.pollInProgress) { this.pendingCycle = cycle; return false; }
+    const storedCycle = this.suggestionStore.getCycleStart() ?? cycle;
+    const deadlineCalendar = new Date(`${storedCycle}T00:00:00Z`);
+    deadlineCalendar.setUTCDate(deadlineCalendar.getUTCDate() + (this.config.deadlineDay - 6 + 7) % 7);
+    deadlineCalendar.setUTCHours(this.config.deadlineHour);
+    this.suggestionStore.ensurePollAttempt(this.calendarInstant(deadlineCalendar) ?? this.getNextDeadline(now));
+    const attempt = this.suggestionStore.getPollAttempt();
+    const expired = attempt?.state === 'pending' && now.getTime() >= Date.parse(attempt.deadline) + POLL_GRACE_MS;
+    if (expired) {
+      this.suggestionStore.expirePollAttempt(this.getNextDeadline(now));
+    }
+    this.suggestionStore.rolloverCycle(cycle);
+    this.suggestionStore.ensurePollAttempt(this.getNextDeadline(now));
+    return expired;
+  }
+
+  private localCalendar(now: Date): Date {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: this.config.timezone, year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }).formatToParts(now);
+    const part = (name: string) => Number(parts.find(p => p.type === name)?.value);
+    return new Date(Date.UTC(part('year'), part('month') - 1, part('day'), part('hour'), part('minute')));
+  }
+
+  private calendarInstant(calendar: Date): Date | null {
+    const target = calendar.getTime();
+    // Sample both sides of a transition, validate candidates, and choose the first fold.
+    const offsets = new Set([-36, 0, 36].map(hours => {
+      const sample = target + hours * 60 * 60 * 1000;
+      return this.localCalendar(new Date(sample)).getTime() - sample;
+    }));
+    const candidates = [...offsets].map(offset => target - offset)
+      .filter(instant => this.localCalendar(new Date(instant)).getTime() === target);
+    return candidates.length ? new Date(Math.min(...candidates)) : null;
+  }
+
   getNextDeadline(now = new Date()): Date {
-    const { deadlineDay, deadlineHour, timezone } = this.config;
-
-    const formatter = new Intl.DateTimeFormat('en-US', {
-      timeZone: timezone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hourCycle: 'h23',
-    });
-
-    const parts = formatter.formatToParts(now);
-    const getPart = (formattedParts: Intl.DateTimeFormatPart[], type: string) =>
-      formattedParts.find((part) => part.type === type)?.value || '0';
-
-    const currentYear = parseInt(getPart(parts, 'year'), 10);
-    const currentMonth = parseInt(getPart(parts, 'month'), 10) - 1;
-    const currentDay = parseInt(getPart(parts, 'day'), 10);
-    const currentHour = parseInt(getPart(parts, 'hour'), 10);
-    const currentMinute = parseInt(getPart(parts, 'minute'), 10);
-
-    // Keep the configured timezone's calendar fields in UTC-based accessors so
-    // the server's own timezone cannot affect weekday/date arithmetic.
-    const localNow = new Date(Date.UTC(
-      currentYear,
-      currentMonth,
-      currentDay,
-      currentHour,
-      currentMinute
-    ));
-    const currentDayOfWeek = localNow.getUTCDay();
-
-    let daysUntilDeadline = deadlineDay - currentDayOfWeek;
-    if (daysUntilDeadline < 0) {
-      daysUntilDeadline += 7;
-    } else if (daysUntilDeadline === 0) {
-      if (
-        currentHour > deadlineHour ||
-        (currentHour === deadlineHour && currentMinute > 0)
-      ) {
-        daysUntilDeadline = 7;
-      }
+    const { deadlineDay, deadlineHour } = this.config;
+    const target = this.localCalendar(now);
+    target.setUTCDate(target.getUTCDate() + (deadlineDay - target.getUTCDay() + 7) % 7);
+    target.setUTCHours(deadlineHour, 0, 0, 0);
+    for (let week = 0; week < 3; week++) {
+      const instant = this.calendarInstant(target);
+      if (instant && instant.getTime() >= now.getTime()) return instant;
+      // A nonexistent local hour has no cron occurrence that week.
+      target.setUTCDate(target.getUTCDate() + 7);
     }
-
-    const deadline = new Date(localNow);
-    deadline.setUTCDate(localNow.getUTCDate() + daysUntilDeadline);
-    deadline.setUTCHours(deadlineHour, 0, 0, 0);
-
-    // Convert the target wall-clock time in `timezone` to a real instant.
-    const targetWallTime = deadline.getTime();
-    let candidateTime = targetWallTime;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const candidateParts = formatter.formatToParts(new Date(candidateTime));
-      const representedWallTime = Date.UTC(
-        parseInt(getPart(candidateParts, 'year'), 10),
-        parseInt(getPart(candidateParts, 'month'), 10) - 1,
-        parseInt(getPart(candidateParts, 'day'), 10),
-        parseInt(getPart(candidateParts, 'hour'), 10),
-        parseInt(getPart(candidateParts, 'minute'), 10)
-      );
-      const correction = targetWallTime - representedWallTime;
-      candidateTime += correction;
-      if (correction === 0) break;
-    }
-
-    return new Date(candidateTime);
+    throw new Error('Cannot resolve configured deadline');
   }
 
   getTimeUntilDeadline(): string {
@@ -245,10 +287,11 @@ export class Scheduler {
     return parts.join(' ') || 'Less than a minute';
   }
 
-  getDeadlineString(): string {
-    const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-    const dayName = days[this.config.deadlineDay];
-    return `${dayName} ${this.config.deadlineHour}:00 CET`;
+  getDeadlineString(now = new Date()): string {
+    return new Intl.DateTimeFormat('en-GB', {
+      timeZone: this.config.timezone, weekday: 'long', hour: '2-digit', minute: '2-digit',
+      hourCycle: 'h23', timeZoneName: 'short',
+    }).format(this.getNextDeadline(now));
   }
 }
 

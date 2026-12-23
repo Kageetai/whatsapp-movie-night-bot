@@ -14,8 +14,10 @@ function setup(t, { versionResult, versionError } = {}) {
   const sockets = [];
   const logs = [];
   const emails = [];
+  const commands = [];
   let failSocket = false;
   let failEmail = false;
+  let logoutAttempts = 0;
   let sendFailureAt = null;
   const modulePath = require.resolve('../dist/bot.js');
   const originalLoad = Module._load;
@@ -24,6 +26,7 @@ function setup(t, { versionResult, versionError } = {}) {
   console.error = (...args) => logs.push(args.join(' '));
   console.warn = (...args) => logs.push(args.join(' '));
   Module._load = function(request, parent, isMain) {
+    if (request === './services/auth-state') return { async openAuthState() { return { state: { creds: {}, keys: {} }, saveCreds() {} }; } };
     if (request === '@whiskeysockets/baileys') return {
       __esModule: true,
       default(options) {
@@ -39,6 +42,7 @@ function setup(t, { versionResult, versionError } = {}) {
           async sendMessage(...args) {
             sent.push(args);
             if (sent.length === sendFailureAt) throw new Error('Connection Closed');
+            return { key: { id: `message-${sent.length}` } };
           },
         };
         sockets.push(socket);
@@ -46,20 +50,24 @@ function setup(t, { versionResult, versionError } = {}) {
       },
       DisconnectReason: { loggedOut: 401 },
       jidNormalizedUser: (jid) => jid,
-      async useMultiFileAuthState() { return { state: { creds: {}, keys: {} }, saveCreds() {} }; },
       makeCacheableSignalKeyStore: (keys) => keys,
-      async fetchLatestBaileysVersion() {
+      async fetchLatestWaWebVersion() {
         if (versionError) throw versionError;
         return versionResult || { version: [2, 3000, 1234567890], isLatest: true };
       },
     };
+    if (request === './commands') return { async handleMessage(...args) { commands.push(args); return { text: 'reply' }; } };
     if (request === './store') return { store: { load() {} } };
     if (request === './services/poll') return { createPollData: () => ({
       introMessage: 'Movies to vote on',
       pollData: { name: 'Movie night', values: ['Arrival (2016)'], selectableCount: 1 },
     }) };
     if (request === './services/alerts') return {
-      async sendDeviceRemovedEmail(recipient) { emails.push({ recipient, kind: 'logout' }); },
+      async sendDeviceRemovedEmail(recipient) {
+        logoutAttempts++;
+        if (failEmail) { failEmail = false; throw new Error('sendmail timed out'); }
+        emails.push({ recipient, kind: 'logout' });
+      },
       async sendConnectionOfflineEmail(recipient, code) {
         if (failEmail) { failEmail = false; throw new Error('sendmail unavailable'); }
         emails.push({ recipient, code, kind: 'offline' });
@@ -75,7 +83,8 @@ function setup(t, { versionResult, versionError } = {}) {
     console.warn = originalWarn;
     delete require.cache[modulePath];
   });
-  return { bot, sockets, logs, emails,
+  return { bot, sockets, logs, emails, commands,
+    get logoutAttempts() { return logoutAttempts; },
     failNextSocket() { failSocket = true; },
     failNextEmail() { failEmail = true; },
     failSendAt(number) { sendFailureAt = number; },
@@ -249,10 +258,96 @@ test('handshake alone is not healthy until offline catch-up completes', async (t
   assert.equal(h.sockets[0].sent.length, 1);
 });
 
-test('bot wires top-level status acknowledgements on its active socket', async (t) => {
+
+test('commands from a socket still catching up cannot mutate suggestions', async (t) => {
   const h = setup(t);
   await h.bot.initBot(config);
-  h.sockets[0].ws.emit('CB:status', { tag: 'status', attrs: { id: 'status-1' } });
-  await flush();
-  assert.deepEqual(h.sockets[0].acknowledgements, ['status-1']);
+  await h.sockets[0].handlers['connection.update']({ connection: 'open' });
+  await h.sockets[0].handlers['messages.upsert']({ messages: [{
+    key: { remoteJid: config.groupJid, participant: 'user' },
+    message: { conversation: '/help' },
+  }] });
+  assert.equal(h.sockets[0].sent.length, 0);
+  assert.equal(h.commands.length, 0);
+});
+
+test('logout retries failed mail without reconnecting or sending group messages', async (t) => {
+  const h = setup(t); await h.bot.initBot(config);
+  h.failNextEmail();
+  await h.sockets[0].handlers['connection.update'](close(401));
+  await h.sockets[0].handlers['connection.update'](close(401));
+  assert.equal(h.logoutAttempts, 1);
+  assert.equal(h.emails.length, 0);
+  await h.tick(60000);
+  assert.equal(h.logoutAttempts, 2);
+  assert.deepEqual(h.emails, [{ recipient: config.alertEmailTo, kind: 'logout' }]);
+  await h.tick(600000);
+  assert.equal(h.logoutAttempts, 2);
+  assert.equal(h.sockets.length, 1);
+  assert.equal(h.sockets[0].sent.length, 0);
+});
+
+test('new session cancels pending logout retry', async (t) => {
+  const h = setup(t); await h.bot.initBot(config); h.failNextEmail();
+  await h.sockets[0].handlers['connection.update'](close(401));
+  await h.bot.initBot(config);
+  await h.sockets[1].handlers['connection.update']({ connection: 'open', receivedPendingNotifications: true });
+  await h.tick(600000);
+  assert.equal(h.logoutAttempts, 1);
+  assert.equal(h.bot.getConnectionStatus().connected, true);
+});
+
+test('logout without configured recipient starts no retry timer', async (t) => {
+  const h = setup(t); await h.bot.initBot({ ...config, alertEmailTo: '' });
+  await h.sockets[0].handlers['connection.update'](close(401));
+  await h.tick(600000);
+  assert.equal(h.logoutAttempts, 0); assert.equal(h.sockets.length, 1);
+});
+
+test('catch-up commands wait for completion and then execute exactly once', async (t) => {
+  const h = setup(t); await h.bot.initBot(config);
+  const handlers = h.sockets[0].handlers;
+  await handlers['connection.update']({ connection: 'open' });
+  await handlers['messages.upsert']({ messages: [{
+    key: { remoteJid: config.groupJid, participant: 'user' }, message: { conversation: '/suggest Arrival' },
+  }] });
+  assert.equal(h.commands.length, 0);
+  await handlers['connection.update']({ receivedPendingNotifications: true });
+  assert.equal(h.commands.length, 1);
+  assert.deepEqual(h.commands[0].slice(0, 3), ['/suggest Arrival', 'user', 'Unknown']);
+  await handlers['connection.update']({ receivedPendingNotifications: true });
+  assert.equal(h.commands.length, 1);
+});
+
+test('closed socket discards queued catch-up commands before a replacement becomes ready', async (t) => {
+  const h = setup(t); await h.bot.initBot(config);
+  const handlers = h.sockets[0].handlers;
+  await handlers['messages.upsert']({ messages: [{
+    key: { remoteJid: config.groupJid, participant: 'user' }, message: { conversation: '/suggest Arrival' },
+  }] });
+  await handlers['connection.update'](close()); await h.tick(2000);
+  await h.sockets[1].handlers['connection.update']({ connection: 'open', receivedPendingNotifications: true });
+  assert.equal(h.commands.length, 0);
+});
+
+test('poll records each fulfilled send message ID before attempting the next step', async (t) => {
+  const h = setup(t); await h.bot.initBot(config);
+  await h.sockets[0].handlers['connection.update']({ connection: 'open', receivedPendingNotifications: true });
+  const progress = [];
+  const result = await h.bot.sendPoll(undefined, (step, id) => progress.push([step, id]));
+  assert.deepEqual(progress, [['intro', 'message-1'], ['poll', 'message-2']]);
+  assert.deepEqual(result, { introMessageId: 'message-1', pollMessageId: 'message-2' });
+});
+
+test('failed introduction receipt persistence stops before poll send', async (t) => {
+  const h = setup(t); await h.bot.initBot(config);
+  await h.sockets[0].handlers['connection.update']({ connection: 'open', receivedPendingNotifications: true });
+  await assert.rejects(h.bot.sendPoll(undefined, () => { throw new Error('receipt disk failure'); }), /disk failure/);
+  assert.equal(h.sockets[0].sent.length, 1);
+});
+test('fulfilled send without a message ID is uncertain', async (t) => {
+  const h = setup(t); await h.bot.initBot(config);
+  await h.sockets[0].handlers['connection.update']({ connection: 'open', receivedPendingNotifications: true });
+  h.sockets[0].sendMessage = async () => undefined;
+  await assert.rejects(h.bot.sendPoll(), /uncertain.*ID missing/);
 });

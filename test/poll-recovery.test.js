@@ -4,10 +4,12 @@ const os = require('node:os');
 const path = require('node:path');
 const Module = require('node:module');
 const test = require('node:test');
+const { PreSendError } = require('../dist/types.js');
 const { SuggestionStore } = require('../dist/store.js');
 const config = { timezone: 'Europe/Berlin', deadlineDay: 5, deadlineHour: 16 };
 
 function setup(t, reload = false) {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-18T15:00:00Z').getTime() });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'movie-poll-recovery-'));
   const file = path.join(dir, 'suggestions.json');
   let store = new SuggestionStore(file);
@@ -35,7 +37,7 @@ function setup(t, reload = false) {
 
 test('failed poll retains suggestions through reset and restart, and unlocks submissions', async (t) => {
   const h = setup(t);
-  h.scheduler.onPollTime(async () => { throw new Error('Connection Closed'); });
+  h.scheduler.onPollTime(async () => { throw new PreSendError('Connection Closed'); });
   await assert.rejects(h.scheduler.triggerPoll(), /Connection Closed/);
   assert.equal(h.store.isLocked(), false);
   h.scheduler.reset();
@@ -48,7 +50,7 @@ test('failed poll retains suggestions through reset and restart, and unlocks sub
 test('successful poll persists permission for weekly reset across process restarts', async (t) => {
   const h = setup(t);
   let sent = 0;
-  h.scheduler.onPollTime(async () => { sent++; });
+  h.scheduler.onPollTime(async () => { sent++; return { introMessageId: 'intro', pollMessageId: 'poll' }; });
   await h.scheduler.triggerPoll();
   await h.scheduler.triggerPoll();
   assert.equal(sent, 1, 'must not duplicate a successfully sent poll');
@@ -62,7 +64,7 @@ test('successful poll persists permission for weekly reset across process restar
   assert.equal(h.store.wasPollSent(), false);
 });
 
-test('old persisted suggestions without delivery metadata are preserved', (t) => {
+test('old locked suggestions without delivery metadata require reconciliation', (t) => {
   const h = setup(t);
   const data = JSON.parse(fs.readFileSync(h.file, 'utf8'));
   delete data.pollSent;
@@ -71,7 +73,8 @@ test('old persisted suggestions without delivery metadata are preserved', (t) =>
   h.store.load();
   h.scheduler.reset();
   assert.equal(h.store.getSuggestionCount(), 1);
-  assert.equal(h.store.isLocked(), false);
+  assert.equal(h.store.isLocked(), true);
+  assert.equal(h.store.requiresPollRecovery(), true);
 });
 
 test('reset cannot clear or unlock an in-flight poll; parallel sends are rejected', async (t) => {
@@ -82,8 +85,8 @@ test('reset cannot clear or unlock an in-flight poll; parallel sends are rejecte
   h.scheduler.reset();
   assert.equal(h.store.getSuggestionCount(), 1);
   assert.equal(h.store.isLocked(), true);
-  await assert.rejects(h.scheduler.triggerPoll(), /in progress/i);
-  finish();
+  assert.equal(await h.scheduler.triggerPoll(), 'in-progress');
+  finish({ introMessageId: 'intro', pollMessageId: 'poll' });
   await sending;
   assert.equal(h.store.getSuggestionCount(), 0);
   assert.equal(h.store.isLocked(), false);
@@ -93,10 +96,47 @@ test('scheduled poll failure is logged and preserves suggestions for next cycle'
   const h = setup(t);
   const logs = [];
   t.mock.method(console, 'error', (...args) => logs.push(args.join(' ')));
-  h.scheduler.onPollTime(async () => { throw new Error('Connection Closed'); });
+  h.scheduler.onPollTime(async () => { throw new PreSendError('Connection Closed'); });
   h.scheduler.start();
   await h.jobs.find(({ expression }) => expression === '0 16 * * 5').callback();
   await h.jobs.find(({ expression }) => expression === '0 0 * * 6').callback();
   assert.equal(h.store.getSuggestionCount(), 1);
   assert.match(logs.join('\n'), /Connection Closed/);
+});
+
+test('outcome persistence failure after sending cannot cause duplicate retry after restart', async (t) => {
+  const h = setup(t);
+  h.scheduler.onPollTime(async () => {
+    t.mock.method(fs, 'renameSync', () => { throw new Error('outcome disk failure'); });
+    return { introMessageId: 'intro', pollMessageId: 'poll' };
+  });
+  assert.equal(await h.scheduler.triggerPoll(), 'uncertain');
+  t.mock.restoreAll();
+  h.store.load();
+  let duplicates = 0;
+  const restarted = new h.Scheduler(config);
+  restarted.onPollTime(async () => { duplicates++; });
+  assert.equal(await restarted.triggerPoll(), 'uncertain');
+  assert.equal(duplicates, 0);
+});
+
+test('unknown send failure stays locked and survives reset rather than retrying blindly', async (t) => {
+  const h = setup(t);
+  h.scheduler.onPollTime(async () => { throw new Error('partial send or timeout'); });
+  assert.equal(await h.scheduler.triggerPoll(), 'uncertain');
+  h.scheduler.reset(); h.store.load();
+  assert.equal(h.store.getSuggestionCount(), 1);
+  assert.equal(h.store.isLocked(), true);
+  assert.equal(await h.scheduler.triggerPoll(), 'uncertain');
+});
+
+test('failed intent persistence releases the in-flight guard for a later safe attempt', async (t) => {
+  const h = setup(t);
+  let sends = 0;
+  h.scheduler.onPollTime(async () => { sends++; return { introMessageId: 'intro', pollMessageId: 'poll' }; });
+  const mocked = t.mock.method(fs, 'renameSync', () => { throw new Error('intent disk failure'); });
+  await assert.rejects(h.scheduler.triggerPoll(), /disk failure/);
+  mocked.mock.restore();
+  await h.scheduler.triggerPoll();
+  assert.equal(sends, 1);
 });

@@ -12,8 +12,7 @@ export interface PollMessages {
   pollData: PollData;
 }
 
-export function createPollData(): PollMessages | null {
-  const suggestions = store.getAllSuggestions();
+export function createPollData(suggestions: Suggestion[] = store.getAllSuggestions()): PollMessages | null {
 
   if (suggestions.length === 0) {
     return null;
@@ -68,22 +67,6 @@ export function formatSuggestionsList(): string {
       lines.push(`   ${movie.imdbUrl}`);
     }
   });
-
-  return lines.join('\n');
-}
-
-export function formatMovieCard(suggestion: Suggestion): string {
-  const { movie, suggestedBy } = suggestion;
-  const lines = [
-    `*${movie.title}* (${movie.year}) ⭐ ${movie.rating}`,
-    movie.overview,
-    '',
-    `Suggested by ${suggestedBy}`,
-  ];
-
-  if (movie.imdbUrl) {
-    lines.push(movie.imdbUrl);
-  }
 
   return lines.join('\n');
 }

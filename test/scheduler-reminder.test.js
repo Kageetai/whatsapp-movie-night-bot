@@ -1,10 +1,17 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { PreSendError } = require('../dist/types.js');
 
 const { Scheduler } = require('../dist/services/scheduler.js');
 
 function createEmptyReminderStore() {
   return {
+    getCycleStart() { return null; },
+    ensurePollAttempt() {},
+    getPollAttempt() { return null; },
+    rolloverCycle() {},
+    beginReminder() {},
+    cancelReminder() {},
     getSuggestionCount() {
       return 0;
     },
@@ -70,6 +77,12 @@ test('does not send a reminder when suggestions already exist', async () => {
 test('sends only one reminder for the same weekly deadline', async () => {
   let sentForDeadline = null;
   const reminderStore = {
+    getCycleStart() { return null; },
+    ensurePollAttempt() {},
+    getPollAttempt() { return null; },
+    rolloverCycle() {},
+    beginReminder() {},
+    cancelReminder() {},
     getSuggestionCount() {
       return 0;
     },
@@ -100,7 +113,7 @@ test('retries after a reminder send fails', async () => {
   scheduler.onReminderTime?.(async () => {
     attempts += 1;
     if (attempts === 1) {
-      throw new Error('WhatsApp unavailable');
+      throw new PreSendError('WhatsApp unavailable');
     }
   });
 

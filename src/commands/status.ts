@@ -13,7 +13,9 @@ export async function statusCommand(): Promise<CommandResponse> {
 Time remaining: ${timeRemaining}
 Suggestions so far: ${suggestionCount}`;
 
-  if (isLocked) {
+  if (store.requiresPollRecovery()) {
+    statusText += '\n\nPoll delivery is uncertain. Suggestions are retained and locked pending operator reconciliation.';
+  } else if (isLocked) {
     statusText += '\n\nSuggestions are currently locked. They will reopen Saturday at midnight.';
   }
 

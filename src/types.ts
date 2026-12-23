@@ -16,12 +16,24 @@ export interface Suggestion {
   timestamp: Date;
 }
 
-export interface PendingSuggestion {
-  movie: Movie;
-  userJid: string;
-  userName: string;
-  expiresAt: Date;
+export interface PollReceipt {
+  introMessageId: string;
+  pollMessageId?: string;
 }
+
+export interface PollAttempt {
+  deadline: string;
+  state: 'pending' | 'sending' | 'sent' | 'uncertain';
+  suggestions: Suggestion[];
+  introMessageId: string | null;
+  pollMessageId: string | null;
+}
+
+export type PollProgress = (step: 'intro' | 'poll', messageId: string) => void;
+export type PollTriggerResult = 'sent' | 'already-sent' | 'not-due' | 'expired' | 'in-progress' | 'uncertain';
+
+// A rejection before any WhatsApp send is safe to retry.
+export class PreSendError extends Error {}
 
 export interface Config {
   tmdbApiKey: string;

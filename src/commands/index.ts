@@ -37,7 +37,8 @@ export function parseCommand(message: string): ParsedCommand | null {
 export async function handleMessage(
   message: string,
   senderJid: string,
-  senderName: string
+  senderName: string,
+  senderAliases: string[] = []
 ): Promise<CommandResponse | null> {
   const parsed = parseCommand(message);
   if (!parsed) {
@@ -55,7 +56,7 @@ export async function handleMessage(
       return listCommand();
 
     case 'suggest':
-      return suggestCommand(parsed.args, senderJid, senderName);
+      return suggestCommand(parsed.args, senderJid, senderName, senderAliases);
 
     default:
       return null;

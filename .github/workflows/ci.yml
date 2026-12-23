@@ -1,6 +1,10 @@
 name: Build and test
 
 on:
+  push:
+    branches:
+      - master
+      - main
   pull_request:
     branches:
       - master
@@ -21,7 +25,7 @@ jobs:
           cache: "npm"
 
       - name: Install dependencies
-        run: npm install --ci
+        run: npm ci
 
       - name: Run lint
         run: npm run lint

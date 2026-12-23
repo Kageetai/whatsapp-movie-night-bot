@@ -20,22 +20,20 @@ test('bot handles slash commands sent from its own WhatsApp account', async (t) 
   };
 
   Module._load = function loadWithFakeBaileys(request, parent, isMain) {
+    if (request === './services/auth-state') return {
+      async openAuthState() { return { state: { creds: {}, keys: {} }, async saveCreds() {} }; },
+    };
     if (request === '@whiskeysockets/baileys') {
       return {
         __esModule: true,
         default() {
           return fakeSocket;
         },
-        async fetchLatestBaileysVersion() {
+        async fetchLatestWaWebVersion() {
           return { version: [2, 3000, 1234567890], isLatest: true };
         },
         DisconnectReason: { loggedOut: 401 },
-        async useMultiFileAuthState() {
-          return {
-            state: { creds: {}, keys: {} },
-            async saveCreds() {},
-          };
-        },
+        jidNormalizedUser: jid => jid.replace(/:\d+@/, '@'),
         makeCacheableSignalKeyStore(keys) {
           return keys;
         },
