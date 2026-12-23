@@ -5,6 +5,19 @@ updates:
     schedule:
       interval: "weekly"
     groups:
+      eslint-major:
+        dependency-type: "development"
+        patterns:
+          - "eslint"
+          - "@eslint/js"
+        update-types:
+          - "major"
+      typescript-major:
+        dependency-type: "development"
+        patterns:
+          - "typescript"
+        update-types:
+          - "major"
       production-dependencies:
         dependency-type: "production"
       development-dependencies:
